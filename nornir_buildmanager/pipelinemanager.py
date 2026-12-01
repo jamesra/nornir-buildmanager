@@ -714,9 +714,10 @@ class PipelineManager:
                     prettyoutput.LogErr(e.message)
                     raise NornirRethrownException() from e
                 except PipelineSelectFailed as e:
+                    # James (2026-12-01): matching nothing is allowed, but say so in the log.
                     if ArgSet.Arguments["debug"]:
                         PipelineManager.logger.info(str(e))
-                    PipelineManager.logger.info("Select statement did not match.  Skipping to next iteration\n")
+                    PipelineManager.logger.warning(PipelineManager._select_miss_message(self, PipelineNode, e))
                     break
                 except PipelineSearchFailed as e:
                     PipelineManager.logger.debug(str(e))
@@ -860,6 +861,25 @@ class PipelineManager:
             return bool(element.NeedsValidation)
         except (NotImplementedError, AttributeError):
             return False
+
+    @staticmethod
+    def _describe_element(element) -> str:
+        """Return a short label for a pipeline or volume element: its FullPath, else its tag and Name."""
+        full_path = getattr(element, 'FullPath', None)
+        if full_path:
+            return str(full_path)
+        name = element.attrib.get('Name') if element is not None else None
+        tag = getattr(element, 'tag', str(element))
+        return f"{tag}[@Name='{name}']" if name else str(tag)
+
+    def _select_miss_message(self, ParentNode, error: PipelineSelectFailed) -> str:
+        """Return the warning logged when a Select matched nothing and the rest of its step is skipped."""
+        pipeline_name = getattr(self, 'PipelineName', None) or getattr(self, '_PipelineName', None) or 'unknown'
+        step = PipelineManager._describe_element(ParentNode)
+        variable = error.PipelineNode.attrib.get('VariableName', '') if error.PipelineNode is not None else ''
+        searched = PipelineManager._describe_element(error.VolumeElem)
+        return (f"Select matched nothing; skipping the rest of this step. Pipeline {pipeline_name}, step {step}, "
+                f"Select {variable} XPath {error.xpath}, searched {searched}")
 
     def ProcessSelectNode(self, ArgSet, VolumeElem: XElementWrapper, PipelineNode):
 

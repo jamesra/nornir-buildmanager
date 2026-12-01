@@ -74,10 +74,21 @@ def test_required_select_stops_the_pipeline_and_later_stages_do_not_run() -> Non
     call.assert_not_called()
 
 
-def test_unrequired_select_still_skips_the_rest_quietly() -> None:
+def test_unrequired_select_skips_the_rest_with_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    """James (2026-12-01): matching nothing is allowed, but the skip is logged as a warning."""
     pipeline = ElementTree.Element('Pipeline', Name='AlignSections')
     pipeline.append(_select(None))
     ElementTree.SubElement(pipeline, 'PythonCall', Function='block.StosBruteAll')
-    with mock.patch.object(PipelineManager, 'ProcessPythonCall') as call:
-        assert _manager().ExecuteChildPipelines(_arg_set(), _volume(), pipeline) == 0
+    manager = _manager()
+    manager.PipelineName = 'AlignSections'
+    with mock.patch.object(PipelineManager, 'ProcessPythonCall') as call, \
+            caplog.at_level('WARNING', logger=PipelineManager.logger.name):
+        assert manager.ExecuteChildPipelines(_arg_set(), _volume(), pipeline) == 0
     call.assert_not_called()
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == 'WARNING']
+    assert len(warnings) == 1, warnings
+    assert "Pipeline AlignSections" in warnings[0]
+    assert "step Pipeline[@Name='AlignSections']" in warnings[0]
+    assert "XPath StosMap[@Name='Missing']" in warnings[0]
+    assert "StosMapNodeObj" in warnings[0]
+    assert "searched Block" in warnings[0]
