@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ETree
 
 import pytest
 
+from nornir_buildmanager.exceptions import NornirUserException
 from nornir_buildmanager.operations import vikingxml
 from nornir_buildmanager.volumemanager.blocknode import BlockNode
 from nornir_buildmanager.volumemanager.mappingnode import MappingNode
@@ -270,5 +271,33 @@ def test_create_vikingxml_version_2_sections_wrapper() -> None:
             text = handle.read()
         assert '\n' in text
         assert '  <Sections>' in text or '\t<Sections>' in text
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_parse_stos_returns_mappings_without_transform() -> None:
+    """A StosMap pair with no transform in the group is reported, not silently dropped (RC1 2026-12-01)."""
+    volume = _build_volume_with_stos_groups(['GroupA'])
+    block = volume.find('Block')
+    assert block is not None
+    block.GetChildByAttrib('StosMap', 'Name', 'TestMap').append(MappingNode.Create(5, [6]))
+    output = ETree.Element('Volume', {'Version': '2', 'num_stos': '0'})
+    missing = vikingxml.ParseStos(volume, output, 'TestMap', 'GroupA')
+    assert missing == ['GroupA: 6 -> 5']
+    assert output.attrib['num_stos'] == '1'
+
+
+def test_create_vikingxml_writes_then_fails_on_missing_stos() -> None:
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        volume = _build_volume_with_stos_groups(['GroupA'], volume_path=temp_dir)
+        block = volume.find('Block')
+        assert block is not None
+        block.GetChildByAttrib('StosMap', 'Name', 'TestMap').append(MappingNode.Create(5, [6]))
+        _write_pending_stos_files(volume, 'GroupA')
+        with pytest.raises(NornirUserException, match="6 -> 5"):
+            vikingxml.CreateVikingXML(StosMapName='TestMap', StosGroupName='GroupA', VolumeNode=volume,
+                                      OutputFile="Test")
+        assert os.path.isfile(os.path.join(temp_dir, "Test.VikingXML"))
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)

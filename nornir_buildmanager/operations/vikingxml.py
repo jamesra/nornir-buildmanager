@@ -10,6 +10,7 @@ import zipfile
 
 import nornir_buildmanager.volumemanager
 import nornir_pools
+from nornir_buildmanager.exceptions import NornirUserException
 from nornir_buildmanager.progress import report_iterate, report_iterate_complete
 from nornir_buildmanager.volumemanager import link_prefetch
 from nornir_buildmanager.volumemanager.codehistogramnode import CodeHistogramNode
@@ -172,7 +173,7 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
 
     RemoveDuplicateScaleEntries(OutputVolumeNode, units_of_measure, units_per_pixel)
 
-    ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName, StosGroupName)
+    missing_stos = ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName, StosGroupName)
 
     ETree.indent(OutputVolumeNode, space='  ')
     OutputXML = ETree.tostring(OutputVolumeNode, encoding='unicode')
@@ -193,6 +194,15 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
 
     prettyoutput.Log(vikingUrl)
 
+    if missing_stos:
+        # The file is written so Viking still opens, but those sections are not registered into the volume.
+        shown = "\n  ".join(missing_stos[:20])
+        more = f"\n  ... and {len(missing_stos) - 20} more" if len(missing_stos) > 20 else ""
+        message = (f"CreateVikingXML wrote {OutputXMLFilename} without {len(missing_stos)} slice-to-volume "
+                   f"transform(s) named by StosMap '{StosMapName}'; Viking shows those sections unregistered:"
+                   f"\n  {shown}{more}")
+        prettyoutput.LogErr(message)
+        raise NornirUserException(message)
     return
 
 
@@ -277,27 +287,37 @@ def RemoveDuplicateScaleEntries(OutputNode, volume_units_of_measure, volume_unit
             continue
 
 
-def ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName, StosGroupName: str | list[str] | None):
-    """Parse all stos transforms from the volume and add them under ``StosGroup`` elements."""
+def ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName,
+              StosGroupName: str | list[str] | None) -> list[str]:
+    """Parse all stos transforms from the volume and add them under ``StosGroup`` elements.
+
+    Returns the StosMap mappings that have no transform in their StosGroup (empty when all are present).
+    """
+    missing: list[str] = []
     if StosMapName is None:
         prettyoutput.Log("No StosMapName specified, not adding stos")
-        return
+        return missing
 
     stos_group_names = _normalize_stos_group_names(StosGroupName)
     if not stos_group_names:
         prettyoutput.Log("No StosGroupName specified, not adding stos")
-        return
+        return missing
 
     num_stos = 0
     prettyoutput.Log("Adding Slice-to-slice transforms\n")
     for stos_group_name in stos_group_names:
-        num_stos += _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName, stos_group_name)
+        num_stos += _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName, stos_group_name, missing)
 
     OutputVolumeNode.attrib["num_stos"] = '%g' % num_stos
+    return missing
 
 
-def _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName: str, StosGroupName: str) -> int:
-    """Add a ``StosGroup`` with nested ``stos`` children; returns the number of stos entries added."""
+def _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName: str, StosGroupName: str,
+                          missing: list[str] | None = None) -> int:
+    """Add a ``StosGroup`` with nested ``stos`` children; returns the number of stos entries added.
+
+    StosMap mappings with no transform in the group are logged as errors and appended to ``missing``.
+    """
     num_stos = 0
     UpdateTemplate = "%(mapped)d -> %(control)d"
 
@@ -321,14 +341,18 @@ def _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName: str, S
             for MappedSection in Mapping.Mapped:
                 SectionMappingNode = StosGroup.GetChildByAttrib('SectionMappings', 'MappedSectionNumber', MappedSection)
                 if SectionMappingNode is None:
-                    prettyoutput.Log("No Section Mapping found for " +
-                                     UpdateTemplate % {'mapped': int(MappedSection), 'control': int(Mapping.Control)})
+                    pair = UpdateTemplate % {'mapped': int(MappedSection), 'control': int(Mapping.Control)}
+                    prettyoutput.LogErr(f"No Section Mapping found in {StosGroupName} for {pair}")
+                    if missing is not None:
+                        missing.append(f"{StosGroupName}: {pair}")
                     continue
 
                 transform = SectionMappingNode.GetChildByAttrib('Transform', 'ControlSectionNumber', Mapping.Control)
                 if transform is None:
-                    prettyoutput.Log("No Section Mapping Transform found for " +
-                                     UpdateTemplate % {'mapped': int(MappedSection), 'control': int(Mapping.Control)})
+                    pair = UpdateTemplate % {'mapped': int(MappedSection), 'control': int(Mapping.Control)}
+                    prettyoutput.LogErr(f"No Section Mapping Transform found in {StosGroupName} for {pair}")
+                    if missing is not None:
+                        missing.append(f"{StosGroupName}: {pair}")
                     continue
 
                 pending.append((BlockNode, StosGroup, transform))
