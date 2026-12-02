@@ -171,6 +171,8 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
 
     ParseSections(InputVolumeNode, OutputVolumeNode)
 
+    KeepExistingNames(OutputXMLFilename, OutputVolumeNode)
+
     RemoveDuplicateScaleEntries(OutputVolumeNode, units_of_measure, units_per_pixel)
 
     missing_stos = ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName, StosGroupName)
@@ -204,6 +206,36 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
         prettyoutput.LogErr(message)
         raise NornirUserException(message)
     return
+
+
+def KeepExistingNames(existing_xml_path: str, OutputVolumeNode: ETree.Element) -> None:
+    """Keep the volume and section names of an earlier export, so names set by hand survive a rebuild.
+
+    Investigators rename sections in the .VikingXML so Viking shows their names; re-exporting after a new section
+    was imported overwrote them from VolumeData.xml (James, 2026-12-02). Once a name is in the file it is left
+    alone; every other attribute and child is rebuilt from the volume metadata.
+    """
+    if not os.path.exists(existing_xml_path):
+        return
+    try:
+        existing_root = ETree.parse(existing_xml_path).getroot()
+    except (ETree.ParseError, OSError) as e:
+        prettyoutput.LogErr(f"Could not read the existing {existing_xml_path} to keep its names; using metadata names: {e}")
+        return
+
+    volume_name = existing_root.attrib.get('Name')
+    if volume_name:
+        OutputVolumeNode.attrib['Name'] = volume_name
+
+    names: dict[str, str] = {}
+    for section in existing_root.iter('Section'):
+        number, name = section.attrib.get('Number'), section.attrib.get('Name')
+        if number is not None and name:
+            names[number] = name
+    for section in OutputVolumeNode.iter('Section'):
+        name = names.get(section.attrib.get('Number'))
+        if name is not None:
+            section.attrib['Name'] = name
 
 
 def RecursiveMergeAboutXML(path, xmlFileName, sourceXML="About.xml"):
