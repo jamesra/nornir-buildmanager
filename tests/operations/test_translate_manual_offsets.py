@@ -70,6 +70,19 @@ class TestRestoreManualOffsets(_TempDir):
             with self.subTest(node=node):
                 self.assertTrue(registration._RestoreManualOffsets(self.offsets_path, self.report_path, node, None))
 
+    def test_no_overlap_rows_are_restored_from_the_report(self):
+        # A pair answered "no overlap" (pair_rounds.py) is a row too: losing it would rebuild the mosaic
+        # with the false match it removed.
+        used = [TileOffset(A=12, B=13, Y=40.0, X=3010.0, Comment='q000700'),
+                TileOffset.CreateNoOverlap(13, 30, Comment='no overlap q000701')]
+        self.write_report(used)
+        with mock.patch.object(registration.prettyoutput, 'LogErr'):
+            self.assertTrue(registration._RestoreManualOffsets(self.offsets_path, self.report_path,
+                                                               _FakeTransformNode({'ManualOffsetsCount': '2'}), None))
+        loaded = LoadMosaicOffsets(self.offsets_path)
+        self.assertEqual(used, loaded)
+        self.assertTrue(loaded[1].IsNoOverlap)
+
     def test_a_report_with_no_offsets_restores_nothing(self):
         self.write_report([])
         self.assertTrue(registration._RestoreManualOffsets(self.offsets_path, self.report_path, None, None))
@@ -116,6 +129,18 @@ class TestOffsetsChecksumDecidesTheRebuild(unittest.TestCase):
         path = os.path.join(tmpdir, 'offsets.csv')
         nornir_imageregistration.settings.SaveMosaicOffsets(used, path)
         self.assertEqual(recorded, nornir_imageregistration.settings.MosaicOffsetsChecksum(LoadMosaicOffsets(path)))
+
+    def test_a_new_no_overlap_row_changes_the_checksum_so_translate_reruns(self):
+        tmpdir = tempfile.mkdtemp(prefix='test_manual_offsets_')
+        self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
+        path = os.path.join(tmpdir, 'Translated_Prune_ManualOffsets.csv')
+        placed = TileOffset(A=12, B=13, Y=40.0, X=3010.0, Comment='q000700')
+        nornir_imageregistration.settings.SaveMosaicOffsets([placed], path)
+        recorded = nornir_imageregistration.settings.MosaicOffsetsChecksum(LoadMosaicOffsets(path))
+        with open(path, 'a') as f:
+            f.write('  13   30      nan      nan no overlap q000701' + os.linesep)
+        now = nornir_imageregistration.settings.MosaicOffsetsChecksum(LoadMosaicOffsets(path))
+        self.assertNotEqual(recorded, now)
 
 
 if __name__ == '__main__':
