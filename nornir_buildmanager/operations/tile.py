@@ -3025,16 +3025,22 @@ def _should_rebuild_pyramid_child(*,
                                   parent_dirty: bool) -> bool:
     """Return True if child should be Shrink'd from parent.
 
-    Derived children record the parent filesize in InputImageChecksum. Existing
-    levels without that attrib are assembled or unknown and are rebuilt only
-    when the parent image was rewritten or shrunk during this call.
+    Derived children record the parent filesize in InputImageChecksum. A derived
+    child is stale when that filesize no longer matches, or when the parent file
+    was written after the child (the mtime rule Assemble uses for tiles). The
+    filesize alone misses a rewritten mask: a binary mask one row shorter often
+    compresses to the same PNG size (RC3 1666 Mask 016, 2026-12).
+
+    Existing levels without that attrib are assembled or unknown and are rebuilt
+    only when the parent image was rewritten or shrunk during this call.
     """
     if child is None or not os.path.exists(child_path):
         return True
 
     recorded = _shrink_input_image_checksum(child)
     if recorded is not None:
-        return recorded != _live_filesize_checksum(parent.FullPath)
+        return (recorded != _live_filesize_checksum(parent.FullPath)
+                or bool(OutdatedFile(parent.FullPath, child_path)))
 
     return parent_dirty
 
