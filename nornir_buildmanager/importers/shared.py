@@ -1208,6 +1208,29 @@ def _load_fresh_gains_cache(gains_cache_path: str, cache_inputs: Sequence[str], 
         return None
 
 
+class UndecodableTilesError(Exception):
+    """Source tiles whose file opens but whose pixel data does not decode (e.g. a TIF with a corrupt ZIP stream).
+
+    ``errors`` maps each tile (its id or path, as the raiser knows it) to the decoder's message.
+    """
+    errors: dict
+
+    def __init__(self, errors: Mapping) -> None:
+        self.errors = dict(errors)
+        shown = ', '.join(f"{tile}: {error}" for tile, error in list(self.errors.items())[:3])
+        super().__init__(f"{len(self.errors)} tiles do not decode ({shown})")
+
+
+def is_pixel_decode_error(error: BaseException) -> bool:
+    """Whether ``error`` says the file's bytes are bad rather than that reading them failed.
+
+    PIL reports a corrupt or truncated stream (``decoder error -2``, ``image file is truncated``) and an unidentifiable
+    file as ``OSError`` without an errno; share and disk errors (EBUSY, EIO, ENOENT) carry one and are not the tile's
+    fault.
+    """
+    return isinstance(error, OSError) and error.errno is None
+
+
 def SolveImportTileGains(histogram_cache_path: str,
                          cache_inputs: Sequence[str],
                          placements: Mapping[int, tile_gains.TilePlacement],
@@ -1221,6 +1244,11 @@ def SolveImportTileGains(histogram_cache_path: str,
     and in raw counts.  The importer reads every tile of the section anyway to convert it; this is one pass over the
     section before the first tile is quantized, because each tile's codes depend on a gain that needs all the overlaps.
     ``variant`` names whatever else decides the geometry (crop border, flip) so a changed option re-solves.
+
+    This pass is the import's first full decode of every tile, so it is also where a tile whose pixel data does not
+    decode is found (``is_pixel_decode_error``). The pass goes on without it, so one pass names every such tile, then
+    raises ``UndecodableTilesError`` with their ids and writes no cache: gains solved with those tiles present are not
+    the section's. A cached result therefore also says that every tile of ``cache_inputs`` decoded.
     """
     gains_cache_path = _gains_cache_path(histogram_cache_path)
     cached = _load_fresh_gains_cache(gains_cache_path, cache_inputs, variant, downsample)
@@ -1228,6 +1256,19 @@ def SolveImportTileGains(histogram_cache_path: str,
         return cached
 
     clipped: dict[int, float] = {}
+    undecodable: dict[int, str] = {}
+
+    def read_or_blank(tile: int) -> NDArray:
+        """The tile, or all NaN (no tissue, so no strip statistic) when its pixel data does not decode."""
+        try:
+            return read_tile(tile)
+        except OSError as e:
+            if not is_pixel_decode_error(e):
+                raise
+            undecodable[tile] = str(e)
+            box = placements[tile]
+            return np.full((math.ceil(box.height / downsample), math.ceil(box.width / downsample)), np.nan,
+                           dtype=np.float32)
 
     def read_and_measure_clipping(tile: int) -> NDArray:
         """The tile in counts with clipped pixels as NaN, so no overlap statistic counts them.
@@ -1237,7 +1278,9 @@ def SolveImportTileGains(histogram_cache_path: str,
         and 1619 0.29-2.2 (measured by the RC3 session, 2026-12-02). A strip that is mostly clipped now has too few
         valid pixels and is skipped, like a blank one.
         """
-        image = read_tile(tile)
+        image = read_or_blank(tile)
+        if tile in undecodable:
+            return image
         clipped[tile] = noise_crush.clipped_fraction(image)
         clip = noise_crush.source_clip_value(np.asarray(image).dtype)
         if clip is None or clipped[tile] == 0.0:
@@ -1251,6 +1294,8 @@ def SolveImportTileGains(histogram_cache_path: str,
     result = tile_gains.compute_tile_gains(placements, read_and_measure_clipping, downsample, low=0.5,
                                            high=float('inf'))
     elapsed = time.perf_counter() - started
+    if undecodable:
+        raise UndecodableTilesError(undecodable)
     solved = {int(t): round(float(g), 6) for t, g in result.gains.items()}
     saturated = frozenset(int(t) for t, f in clipped.items() if f > SATURATED_TILE_FRACTION and int(t) in solved)
     gains = ImportTileGains(solved, _import_gains_checksum(solved, saturated), float(result.residual_mad),
@@ -1352,8 +1397,14 @@ def CrushTiles(source_to_target: dict[str, str], params: CrushParams, flip: bool
         pool.shutdown()
 
     if clipped_high or clipped_low:
-        prettyoutput.LogErr(f"Crush clipped {clipped_high} pixels above code {params.max_code} and {clipped_low} below "
-                            f"offset {params.offset} in {tiles} tiles: the sampled tiles under-estimated the range")
+        # A warning, not an error: the depth comes from a sample of the tiles (James, 2026-11-05: no histogram pass),
+        # so an unsampled tile brighter or darker than every sampled one is expected (about 80% of RC2's sections);
+        # its pixels keep the top or bottom code. The fraction says whether it is a few pixels or a wrong range.
+        pixels = max(1, int(histogram.sum()))
+        logging.getLogger(__name__ + '.CrushTiles').warning(
+            f"Crush clipped {clipped_high} pixels above code {params.max_code} and {clipped_low} below "
+            f"offset {params.offset} in {tiles} tiles ({(clipped_high + clipped_low) / pixels:.1e} of their pixels): "
+            f"the sampled tiles under-estimated the range")
     return CrushSectionStats(histogram, clipped_high, clipped_low, tiles)
 
 

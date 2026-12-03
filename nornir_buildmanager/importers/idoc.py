@@ -34,17 +34,21 @@ from __future__ import annotations
 
 import collections
 import errno
+import json
+import os
 import sys
 import shutil
 import math
 import tempfile
-from typing import Any, Callable, Generator, Sequence
+import time
+from typing import Any, Callable, Collection, Generator, Sequence
 
 import matplotlib
 import matplotlib.colors
 import matplotlib.pyplot as plt
 import matplotlib.tri as mtri
 import numpy as np
+from numpy.typing import NDArray
 import PIL.Image
 
 from nornir_shared.files import RemoveOutdatedFile
@@ -263,9 +267,8 @@ class SerialEMIDocImport:
             mosaicfile.MosaicFile.Write(mosaic_path, Entries=entries, Flip=not flip,
                                         ImageSize=IDocData.ImageSize, Downsample=1)
             mosaic = Mosaic.LoadFromMosaicFile(mosaic_path)
-        first = nornir_imageregistration.noise_crush.load_raw_tile(source_tile_list[0])
-        placements = tilegains.mosaic_placements(mosaic, float(first.shape[0]), float(first.shape[1]))
-        del first
+        (rows, columns) = _tile_shape(source_tile_list[0])  # the header: the pass below reads the pixels
+        placements = tilegains.mosaic_placements(mosaic, float(rows), float(columns))
         source_by_number = dict(zip(tile_numbers, source_tile_list))
         stride = shared.IMPORT_GAIN_DOWNSAMPLE
 
@@ -275,8 +278,11 @@ class SerialEMIDocImport:
                 image = np.flip(image, 0)
             return np.array(image[::stride, ::stride])
 
-        return shared.SolveImportTileGains(histogram_cache_path, cache_inputs, placements, read_tile,
-                                           f"flip{int(flip)}", section_number=section_number)
+        try:
+            return shared.SolveImportTileGains(histogram_cache_path, cache_inputs, placements, read_tile,
+                                               f"flip{int(flip)}", section_number=section_number)
+        except shared.UndecodableTilesError as e:
+            raise shared.UndecodableTilesError({source_by_number[n]: error for n, error in e.errors.items()}) from e
 
     @classmethod
     def ToMosaic(cls, VolumeObj: VolumeNode, idocFileFullPath: str, ContrastCutoffs: tuple[float, float],
@@ -300,10 +306,51 @@ class SerialEMIDocImport:
         by their brightness gain, solved from the Stage overlaps, before they are quantized (always: there is no
         option to quantize them as captured); the gain is recorded in the tile as a diagnostic that nothing downstream applies.
 
+        A tile whose pixel data does not decode (header fine, compressed stream corrupt) is dropped like a tile that is
+        not an image: the read that finds it raises ``UndecodableTilesError`` before any tile is written, the tile is
+        recorded beside the import caches (``UNDECODABLE_TILES_RECORD``) and the section is imported again without
+        it. Later runs drop it from the record without reading it. See ``IDoc.RemoveMissingTiles`` for why it is found
+        there rather than by a decode of every tile up front.
+
         :param ContrastCutoffs: (min, max) as 0-1 *fractions*, not percentages.
             Levelling uses ``AutoLevel(cutoffs[0], 1.0 - cutoffs[1])``, so (0.0, 1.0)
             trims nothing.
         :raises ValueError: if the cutoffs are not 0-1 fractions.
+        """
+        section_source_dir = os.path.dirname(idocFileFullPath)
+        record_path = _undecodable_record_path(section_source_dir)
+        found: dict[str, str] = {}  # file name -> decoder message, found by this call
+        while True:
+            try:
+                yield from cls._ToMosaicAttempt(VolumeObj, idocFileFullPath, ContrastCutoffs,
+                                                OutputImageExt=OutputImageExt, TargetBpp=TargetBpp, FlipList=FlipList,
+                                                ContrastMap=ContrastMap, CameraBpp=CameraBpp, debug=debug,
+                                                NoCrush=NoCrush, CrushK=CrushK, undecodable=found)
+                return
+            except shared.UndecodableTilesError as e:
+                new = {os.path.basename(p): error for p, error in e.errors.items()
+                       if os.path.basename(p) not in found}
+                if not new:
+                    raise
+                found.update(new)
+                _record_undecodable_tiles(record_path, section_source_dir, new)
+                (name, error) = next(iter(new.items()))
+                prettyoutput.Log(f"{len(new)} tiles in {section_source_dir} have pixel data that does not decode "
+                                 f"(e.g. {name}: {error}); importing the section again without them")
+
+    @classmethod
+    def _ToMosaicAttempt(cls, VolumeObj: VolumeNode, idocFileFullPath: str, ContrastCutoffs: tuple[float, float],
+                         OutputImageExt: str | None = None,
+                         TargetBpp: int | None = None, FlipList: list[int] | None = None,
+                         ContrastMap: dict[int, nornir_buildmanager.importers.ContrastValue] | None = None,
+                         CameraBpp: int | None = None,
+                         debug: bool | None = None,
+                         NoCrush: bool = False,
+                         CrushK: float | None = None,
+                         undecodable: Collection[str] = ()) -> Generator[XElementWrapper, None, None]:
+        """One pass of ``ToMosaic``; raises ``UndecodableTilesError`` before writing a tile if a tile does not decode.
+
+        ``undecodable`` names tiles found so in this run, dropped with those in the section's record.
         """
         _validate_contrast_cutoffs(ContrastCutoffs)
 
@@ -409,7 +456,10 @@ class SerialEMIDocImport:
         histogram_cache_path = os.path.join(
             serialem_utils.get_import_cache_path(section_source_dir), 'Histogram.xml')
 
-        IDocData.RemoveMissingTiles(section_source_dir)
+        IDocData.RemoveMissingTiles(
+            section_source_dir,
+            set(undecodable) | set(_load_undecodable_record(_undecodable_record_path(section_source_dir),
+                                                            section_source_dir)))
         if len(IDocData.Tiles) == 0:
             prettyoutput.Log(
                 "After removing missing file names there were no tiles remaining. Do the filename extensions match?" + idocFilePath)
@@ -430,7 +480,7 @@ class SerialEMIDocImport:
             crush_k = nornir_imageregistration.noise_crush.DEFAULT_CRUSH_K if CrushK is None else float(CrushK)
             gain_first = shared.GainFirstAllowed(channelObj)
             noise_cache_inputs = source_tile_list + [idocFileFullPath]
-            load_tile = lambda i: nornir_imageregistration.noise_crush.load_raw_tile(source_tile_list[i])
+            load_tile = lambda i: _load_raw_tile_checked(source_tile_list[i])
             reused = None
             if gain_first:
                 # Always known (from the cache on a restart), so tiles made with other gains are crushed again.
@@ -563,6 +613,12 @@ class SerialEMIDocImport:
         else:
             image_conversion_required = (not ImageBpp == TargetBpp) or (
                     image_conversion_required or Tileset.ImageConversionRequired)
+
+        # Every tile written to the level must decode. Solved gains say so (their pass decoded every tile, and a pass
+        # that met an undecodable tile cached nothing), and the legacy gain-first conversion solves them first; the
+        # other imports decode the tiles still to be written here, before the first is written.
+        if SourceToMissingTargetMap and import_gains is None and not (image_conversion_required and legacy_gain_first):
+            _raise_if_undecodable(list(SourceToMissingTargetMap.keys()))
 
         if image_conversion_required:
             Invert = False
@@ -1078,6 +1134,102 @@ def _open_tile_header(full_path: str) -> None:
         pass
 
 
+#: Tiles of a section whose pixel data did not decode, beside Histogram.xml in the import cache directory.
+UNDECODABLE_TILES_RECORD = 'UndecodableTiles.json'
+_UNDECODABLE_RECORD_VERSION = 1
+
+
+def _undecodable_record_path(section_source_dir: str) -> str:
+    return os.path.join(serialem_utils.get_import_cache_path(section_source_dir), UNDECODABLE_TILES_RECORD)
+
+
+def _load_undecodable_record(record_path: str, section_source_dir: str) -> dict[str, dict]:
+    """The recorded undecodable tiles whose file is unchanged (same size and mtime); a replaced file is checked again."""
+    try:
+        with open(record_path, 'r', encoding='utf-8') as f:
+            meta = json.load(f)
+        if meta.get('version') != _UNDECODABLE_RECORD_VERSION:
+            return {}
+        tiles = dict(meta['tiles'])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return {}
+    unchanged = {}
+    for name, entry in tiles.items():
+        try:
+            stat = os.stat(os.path.join(section_source_dir, name))
+        except OSError:
+            continue
+        if stat.st_size == entry.get('size') and stat.st_mtime_ns == entry.get('mtime_ns'):
+            unchanged[name] = entry
+    return unchanged
+
+
+def _record_undecodable_tiles(record_path: str, section_source_dir: str, errors: dict[str, str]) -> None:
+    """Add tiles (file name -> decoder message) to the section's record; an unwritable cache only costs the record."""
+    tiles = _load_undecodable_record(record_path, section_source_dir)
+    for name, error in errors.items():
+        try:
+            stat = os.stat(os.path.join(section_source_dir, name))
+        except OSError:
+            continue
+        tiles[name] = {'size': stat.st_size, 'mtime_ns': stat.st_mtime_ns, 'error': error}
+    try:
+        os.makedirs(os.path.dirname(record_path) or '.', exist_ok=True)
+        with open(record_path, 'w', encoding='utf-8') as f:
+            json.dump({'version': _UNDECODABLE_RECORD_VERSION, 'tiles': tiles}, f, indent=0, sort_keys=True)
+    except OSError as e:
+        prettyoutput.Log(f"Could not record the undecodable tiles at {record_path}: {e}")
+
+
+def _load_raw_tile_checked(path: str) -> NDArray:
+    """``noise_crush.load_raw_tile``, raising ``UndecodableTilesError`` when the tile's pixel data does not decode."""
+    try:
+        return nornir_imageregistration.noise_crush.load_raw_tile(path)
+    except OSError as e:
+        if shared.is_pixel_decode_error(e):
+            raise shared.UndecodableTilesError({path: str(e)}) from e
+        raise
+
+
+def _tile_shape(path: str) -> tuple[int, int]:
+    """(rows, columns) of an image from its header alone."""
+
+    def read_header() -> tuple[int, int]:
+        with PIL.Image.open(path) as im:
+            return im.size[1], im.size[0]
+
+    return io_retry.call_with_io_retry(read_header, attempts=nornir_imageregistration.noise_crush.RAW_READ_ATTEMPTS,
+                                       base_delay=nornir_imageregistration.noise_crush.RAW_READ_BASE_DELAY,
+                                       description=path)
+
+
+def _pixel_decode_error(path: str) -> str | None:
+    """The decoder's message when ``path``'s pixel data does not decode, else None (the whole tile is read)."""
+    try:
+        _load_raw_tile_checked(path)
+    except shared.UndecodableTilesError as e:
+        return e.errors[path]
+    return None
+
+
+def _raise_if_undecodable(paths: Sequence[str]) -> None:
+    """Decode each tile in parallel and raise ``UndecodableTilesError`` naming every one that fails.
+
+    For the imports with no full pass over the tiles before they are written (a crushed filter made before gain-first
+    imports, a legacy filter made without gains, 8-bit tiles that are copied): one extra read of each tile still to be
+    written, never of one already imported.
+    """
+    if not paths:
+        return
+    started = time.perf_counter()
+    with nornir_pools.InstrumentedThreadPoolExecutor('idoc-decode') as executor:
+        results = list(executor.map(lambda p: (p, _pixel_decode_error(p)), paths, chunksize=2))
+    prettyoutput.Log(f"Decoded {len(paths)} tiles to check them before writing, in {time.perf_counter() - started:.1f} s")
+    errors = {p: e for (p, e) in results if e is not None}
+    if errors:
+        raise shared.UndecodableTilesError(errors)
+
+
 def _source_tile_state(full_path: str) -> str:
     """Whether a source tile is on disk and its header names an image format (only the header is read).
 
@@ -1150,15 +1302,28 @@ class IDoc:
                 if t.Max is not None and t.Max > maxPossible:
                     t.Max = maxPossible
 
-    def RemoveMissingTiles(self, path: str):
-        """Drop tiles whose image is absent from disk or is not an image file, logging each kind.
+    def RemoveMissingTiles(self, path: str, known_undecodable: Collection[str] = ()):
+        """Drop tiles whose image is absent from disk or is not a readable image, logging each kind.
 
         An unreadable file (e.g. a TIF of all zero bytes the scope left behind) used to abort the whole section
         import at the first read; the 2022 importer left such tiles out, and so does this.
+
+        Only the header is read here. A tile whose header reads but whose pixel data does not decode (RC2 19_250/
+        50736.tif: a corrupt ZIP stream) is found by the import's first full read of it, not by a decode here: raw
+        tiles sit on the NAS, a decode here would be one more read of every tile on every run, and the default
+        crushed import already decodes every tile in its gain pass before it writes any. ``ToMosaic`` records such a
+        tile beside the import caches and imports the section again; ``known_undecodable`` (file names) are those
+        tiles, dropped here without being read and reported in the same "not readable images" line.
         """
+        known = frozenset(known_undecodable)
+
+        def state(tile: IDocTileData) -> str:
+            if tile.Image in known:
+                return _TILE_UNREADABLE
+            return _source_tile_state(os.path.join(path, tile.Image))
+
         with nornir_pools.InstrumentedThreadPoolExecutor('idoc-tiles') as executor:
-            results = executor.map(lambda tile: (tile, _source_tile_state(os.path.join(path, tile.Image))),
-                                   self.tiles, chunksize=5)
+            results = executor.map(lambda tile: (tile, state(tile)), self.tiles, chunksize=5)
 
         results = list(results)
         missing = [tile.Image for (tile, state) in results if state == _TILE_MISSING]
