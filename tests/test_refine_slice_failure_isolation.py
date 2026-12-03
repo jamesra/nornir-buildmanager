@@ -67,6 +67,7 @@ def _context(tmp_path, name='0002-0001.stos') -> _RefineStosJobContext:
         output_stos_path=output_stos_path,
         mapped_section=2,
         control_section=1,
+        use_masks=False,  # the stand-in refine reads no images, so there are no masks to require
     ))
 
 

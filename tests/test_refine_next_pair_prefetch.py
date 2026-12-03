@@ -85,6 +85,7 @@ def test_prefetch_runs_before_refine(tmp_path):
         output_stos_path=output_stos_path,
         mapped_section=2,
         control_section=1,
+        use_masks=False,  # the stand-in refine reads no images, so there are no masks to require
     ))
     calls: list[tuple[str, str]] = []
 
@@ -105,7 +106,7 @@ def test_no_prefetch_without_a_next_pair(tmp_path):
         output_stos_node=SimpleNamespace(FullPath='x', Path='x'),
         output_section_mapping_node=_SectionMapping(),
         input_stos_path='in.stos', output_stos_path=os.path.join(str(tmp_path), 'out.stos'),
-        mapped_section=2, control_section=1))
+        mapped_section=2, control_section=1, use_masks=False))
     calls: list[str] = []
 
     _run_refine_or_manual_copy(
