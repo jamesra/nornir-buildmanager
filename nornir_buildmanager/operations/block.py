@@ -4312,8 +4312,27 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                 # prettyoutput.Log("Looking for {0}: FOUND".format(str(ControlToVolumeTransformKey)))
                 ControlToVolumeTransform = SectionToRootTransformMap[ControlToVolumeTransformKey]
             elif ControlToVolumeTransformKey[0] != ControlToVolumeTransformKey[1]:
+                # Skip before the output node exists: falling through added a copy of the input node (named for
+                # the slice pair, no .stos on disk) to the output group (RC1 SliceToVolume16, 2026-12-01).
                 _fail(f"{logStr}: Could not find {ControlToVolumeTransformKey[0]} -> {ControlToVolumeTransformKey[1]} "
                       ".stos transform (an earlier hop failed)")
+                continue
+
+            # Check the inputs before finding or creating the output node, so a skipped hop adds nothing.
+            if not os.path.exists(MappedToControlTransform.FullPath):
+                errorStr = (
+                    f" {logStr}: Missing input mapped→control .stos, removing stale node: "
+                    f"{MappedToControlTransform.FullPath}")
+                _fail(errorStr)
+                try:
+                    MappedToControlTransform.Clean(errorStr)
+                except Exception as clean_err:
+                    Logger.warning("Could not clean missing transform node: %s", clean_err)
+                continue
+
+            if ControlToVolumeTransform is not None and not os.path.exists(ControlToVolumeTransform.FullPath):
+                _fail(f" {logStr}: Missing control→volume .stos, skipping: {ControlToVolumeTransform.FullPath}")
+                continue
 
             if ControlToVolumeTransform is None:
                 ControlSectionNumber = MappedToControlTransform.ControlSectionNumber
@@ -4346,18 +4365,6 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
             if not input_matched:
                 Logger.info(" %s: Outdated transform %s" % (logStr, OutputTransform.Path))
 
-
-            if not os.path.exists(MappedToControlTransform.FullPath):
-                errorStr = (
-                    f" {logStr}: Missing input mapped→control .stos, removing stale node: "
-                    f"{MappedToControlTransform.FullPath}")
-                _fail(errorStr)
-                try:
-                    MappedToControlTransform.Clean(errorStr)
-                except Exception as clean_err:
-                    Logger.warning("Could not clean missing transform node: %s", clean_err)
-                continue
-
             # ControlToVolumeTransform can be none if:
             # 1) There was an error generating an earlier slice to volume transform,
             # 2) The .stos transform maps directly to the center without an intermediate.  In which case we need to skip all further steps 
@@ -4382,6 +4389,8 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                             errorStr = " %s: Unable to copy mapped to volume center stos transform %s:\n%s" % (
                                 logStr, OutputTransform.Path, str(e))
                             _fail(errorStr)
+                            # No .stos was written: drop the node so the output group holds no entry without a file.
+                            OutputTransform.Clean(errorStr)
                             continue
 
                         if progress_callback is not None:
@@ -4392,13 +4401,6 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                     continue
 
             else:
-                if not os.path.exists(ControlToVolumeTransform.FullPath):
-                    errorStr = (
-                        f" {logStr}: Missing control→volume .stos, skipping: "
-                        f"{ControlToVolumeTransform.FullPath}")
-                    _fail(errorStr)
-                    continue
-
                 OutputTransform.ControlSectionNumber = ControlToVolumeTransform.ControlSectionNumber
                 OutputTransform.ControlChannelName = ControlToVolumeTransform.ControlChannelName
                 OutputTransform.ControlFilterName = ControlToVolumeTransform.ControlFilterName
@@ -4834,6 +4836,23 @@ def _raise_if_stos_group_failures(stage: str, output_group: StosGroupNode, failu
     raise NornirUserException(message)
 
 
+def _clean_input_transform_missing_on_disk(stage: str, input_transform_node: TransformNode) -> bool:
+    """Clean ``input_transform_node`` from its group when its .stos is not on disk; return True if it is missing.
+
+    A Transform node without its file describes nothing, so it is invalid metadata rather than a section the stage
+    failed to write. TransformNode.IsValid does not catch it: its on-disk check only runs after another check has
+    already failed, and the stage reads the group's transforms without validating them. RC1 SliceToVolume16 held 137
+    such nodes, left by skipped SliceToVolume hops (2026-12-01), and every ScaleVolumeTransforms run failed on them.
+    """
+    if os.path.exists(input_transform_node.FullPath):
+        return False
+    reason = f"{stage}: input .stos is missing on disk, cleaning its Transform node: {input_transform_node.FullPath}"
+    logging.getLogger(__name__ + '.' + stage).warning(reason)
+    prettyoutput.Log(reason)
+    input_transform_node.Clean(reason)
+    return True
+
+
 def ScaleStosGroup(InputStosGroupNode: StosGroupNode, OutputDownsample: int, OutputGroupName: str,
                    UseMasks: bool | None = None,
                    workers: int | None = None,
@@ -4870,16 +4889,16 @@ def ScaleStosGroup(InputStosGroupNode: StosGroupNode, OutputDownsample: int, Out
     # Transforms that could not be written; raised together at the end so the stage exits non-zero (RC1 2026-12-01).
     failures: list[str] = []
 
+    input_cleaned = False
     for InputTransformNode in iter_stos_group_transforms(InputStosGroupNode):
+        if _clean_input_transform_missing_on_disk("ScaleStosGroup", InputTransformNode):
+            input_cleaned = True
+            continue
 
         (SectionMappingNodeAdded, OutputSectionMapping) = OutputGroupNode.GetOrCreateSectionMapping(
             InputTransformNode.MappedSectionNumber)  # type: ignore[arg-type]
         if SectionMappingNodeAdded:
             (yield OutputGroupNode)
-
-        if not os.path.exists(InputTransformNode.FullPath):
-            failures.append(f"{InputTransformNode.FullPath}: input .stos is missing")
-            continue
 
         try:
             (ControlFilter, ControlMaskFilter) = __ControlFilterForTransform(InputTransformNode)  # type: ignore[union-attr]
@@ -4949,6 +4968,9 @@ def ScaleStosGroup(InputStosGroupNode: StosGroupNode, OutputDownsample: int, Out
                 kwargs={},
                 context=job_context,
             ))
+
+    if input_cleaned:
+        (yield InputStosGroupNode)
 
     pool = _get_stos_group_pool("ScaleStosGroup", workers)
     max_in_flight = stosgroup_workers.default_max_in_flight(workers)
@@ -5027,16 +5049,16 @@ def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str
     # Transforms that could not be written; raised together at the end so the stage exits non-zero (RC1 2026-12-01).
     failures: list[str] = []
 
+    input_cleaned = False
     for InputTransformNode in iter_stos_group_transforms(InputStosGroupNode):
+        if _clean_input_transform_missing_on_disk("LinearBlendStosGroup", InputTransformNode):
+            input_cleaned = True
+            continue
 
         (SectionMappingNodeAdded, OutputSectionMapping) = OutputGroupNode.GetOrCreateSectionMapping(
             InputTransformNode.MappedSectionNumber)  # type: ignore[arg-type]
         if SectionMappingNodeAdded:
             (yield OutputGroupNode)
-
-        if not os.path.exists(InputTransformNode.FullPath):
-            failures.append(f"{InputTransformNode.FullPath}: input .stos is missing")
-            continue
 
         try:
             (ControlFilter, ControlMaskFilter) = __ControlFilterForTransform(InputTransformNode)  # type: ignore[union-attr]
@@ -5110,6 +5132,9 @@ def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str
                 kwargs={},
                 context=job_context,
             ))
+
+    if input_cleaned:
+        (yield InputStosGroupNode)
 
     pool = _get_stos_group_pool("LinearBlendStosGroup", workers)
     max_in_flight = stosgroup_workers.default_max_in_flight(workers)
