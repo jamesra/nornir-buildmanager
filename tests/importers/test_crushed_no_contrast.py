@@ -177,7 +177,7 @@ class TestNoContrastOnCrushedFilters:
         """Crushed prune scores are not rescaled by the span (RC3: the span differs per section; James, 2026-11-16)."""
         node = _filter_node(PARAMS.to_attributes(), CrushCodeSpan=51)
         older = _filter_node(PARAMS.to_attributes(), MinIntensityCutoff=5.0, MaxIntensityCutoff=56.0)
-        assert PruneObj.CrushedScoreUnits(node) == PruneObj.CrushedScoreUnits(older) == 'NoiseSteps'
+        assert PruneObj.CrushedScoreUnits(node) == PruneObj.CrushedScoreUnits(older) == 'Level1NoiseSteps'
 
     def test_contrast_stages_no_longer_skip_crushed_filters(self):
         """Crushed filters get Histogram/AdjustContrast (Leveled for TEMAlign); the stages run past the old skip."""

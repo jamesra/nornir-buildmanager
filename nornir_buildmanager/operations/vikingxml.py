@@ -14,7 +14,9 @@ from nornir_buildmanager.exceptions import NornirUserException
 from nornir_buildmanager.progress import report_iterate, report_iterate_complete
 from nornir_buildmanager.volumemanager import link_prefetch
 from nornir_buildmanager.volumemanager.codehistogramnode import CodeHistogramNode
+from nornir_imageregistration import noise_crush
 from nornir_imageregistration.noise_crush import CrushParams
+from nornir_buildmanager.operations import crushlevels
 from nornir_imageregistration.files import *
 import nornir_shared.files
 from nornir_shared.files import RecurseSubdirectoriesGenerator
@@ -659,10 +661,12 @@ def ParsePyramidNode(FilterNode, InputPyramidNode, OutputSectionNode):
         'LevelFormat': InputPyramidNode.LevelFormat})
 
     for LevelNode in InputPyramidNode.Levels:
-        ETree.SubElement(OutputPyramidNode, 'Level', {'Path': LevelNode.Path,
-                                                      'Downsample': '%g' % LevelNode.Downsample})
+        output_level = ETree.SubElement(OutputPyramidNode, 'Level', {'Path': LevelNode.Path,
+                                                                     'Downsample': '%g' % LevelNode.Downsample})
+        _CopyCrushLevel(LevelNode, output_level)
 
-    AddCrushDisplayData(OutputPyramidNode, FilterNode, FilterNode.attrib)
+    if AddCrushDisplayData(OutputPyramidNode, FilterNode, FilterNode.attrib):
+        _CopyCrushLevelRule(InputPyramidNode, OutputPyramidNode)
     return OutputPyramidNode
 
 
@@ -677,10 +681,11 @@ def ParseTilesetNode(FilterNode, InputTilesetNode, OutputSectionNode):
         'CoordFormat': InputTilesetNode.CoordFormat})
 
     for LevelNode in InputTilesetNode.Levels:
-        ETree.SubElement(OutputTilesetNode, 'Level', {'path': LevelNode.Path,
-                                                      'Downsample': '%g' % LevelNode.Downsample,
-                                                      'GridDimX': str(LevelNode.GridDimX),
-                                                      'GridDimY': str(LevelNode.GridDimY)})
+        output_level = ETree.SubElement(OutputTilesetNode, 'Level', {'path': LevelNode.Path,
+                                                                     'Downsample': '%g' % LevelNode.Downsample,
+                                                                     'GridDimX': str(LevelNode.GridDimX),
+                                                                     'GridDimY': str(LevelNode.GridDimY)})
+        _CopyCrushLevel(LevelNode, output_level)
 
     # The tileset's own Crush* attributes say its tiles hold codes (AssembleTiles records them); a crushed filter's
     # tileset without them was assembled before codes were kept (stretched per tile) and is exported as before.
@@ -688,9 +693,23 @@ def ParseTilesetNode(FilterNode, InputTilesetNode, OutputSectionNode):
             and CrushParams.from_attributes(InputTilesetNode.attrib) is None):
         prettyoutput.LogErr(f"Tileset {InputTilesetNode.FullPath} of crushed filter {FilterNode.Name} holds no codes; "
                             "rebuild it with AssembleTiles to display it as crushed")
-    else:
-        AddCrushDisplayData(OutputTilesetNode, FilterNode, InputTilesetNode.attrib)
+    elif AddCrushDisplayData(OutputTilesetNode, FilterNode, InputTilesetNode.attrib):
+        _CopyCrushLevelRule(InputTilesetNode, OutputTilesetNode)
     return OutputTilesetNode
+
+
+def _CopyCrushLevel(InputLevelNode, OutputLevelNode: ETree.Element) -> None:
+    """Copy a coarse level's own quantization (``CrushStep``, ``CrushOffset``; see ``crushlevels``) to VikingXML."""
+    for name in (crushlevels.LEVEL_STEP_ATTRIB, crushlevels.LEVEL_OFFSET_ATTRIB):
+        value = InputLevelNode.attrib.get(name)
+        if value is not None:
+            OutputLevelNode.attrib[name] = value
+
+
+def _CopyCrushLevelRule(InputNode, OutputNode: ETree.Element) -> None:
+    """Copy ``CrushLevelRule`` from a crushed pyramid or tileset: its levels coarser than 1 carry their own step."""
+    if crushlevels.has_rule(InputNode):
+        OutputNode.attrib[noise_crush.LEVEL_RULE_ATTRIB] = str(noise_crush.LEVEL_RULE)
 
 
 #: Crush attributes copied to a crushed <Pyramid>/<Tileset> so Viking can expand the codes in its shader.

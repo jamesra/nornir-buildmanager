@@ -17,8 +17,10 @@ import nornir_shared.misc
 import nornir_shared.plot as plot
 import nornir_shared.prettyoutput as prettyoutput
 
-#: ``ScoreUnits`` of a crushed filter's Prune map: scores in stored codes, one code per noise step.
-CRUSHED_PRUNE_SCORE_UNITS = 'NoiseSteps'
+#: ``ScoreUnits`` of a crushed filter's Prune map: scores in level-1 codes, one code per noise step (``k * sigma``),
+#: whatever level is scored. Was ``NoiseSteps`` (scores in the scored level's stored codes) until levels coarser than
+#: 1 got their own step (crushlevels, 2026-12-03); maps with the old units are recomputed.
+CRUSHED_PRUNE_SCORE_UNITS = 'Level1NoiseSteps'
 
 
 class PruneObj:
@@ -259,6 +261,13 @@ class PruneObj:
 
         assert (isinstance(Downsample, int) or isinstance(Downsample, float))
 
+        # A level quantized before the level rule holds level-1 codes: rebuild it before scoring it. (tile is
+        # imported here, not at the top: it imports many stages.)
+        from nornir_buildmanager.operations import tile
+
+        tile.RefreshCrushedTilePyramidLevel(FilterNode.TilePyramid, Downsample,
+                                            Logger if Logger is not None else logging.getLogger(__name__))
+
         [created, LevelNode] = FilterNode.TilePyramid.GetOrCreateLevel(Downsample)
 
         if LevelNode is None:
@@ -313,6 +322,10 @@ class PruneObj:
 
         TileToScore = Prune(files, Overlap)
         assert isinstance(TileToScore, dict)  # A list of files always yields a dict of scores
+        # Scores are linear in the codes: express them in level-1 steps, so thresholds mean the same at any level.
+        code_scale = cls.LevelCodeScale(FilterNode, LevelNode.Downsample)
+        if code_scale != 1.0:
+            TileToScore = {name: score * code_scale for (name, score) in TileToScore.items()}
 
         if score_units is not None:
             PruneMapElement.attrib['ScoreUnits'] = score_units
@@ -336,13 +349,25 @@ class PruneObj:
         return None
 
     @staticmethod
+    def LevelCodeScale(FilterNode, Downsample: float) -> float:
+        """Level-1 steps per code of a crushed filter's tile-pyramid level (its step / the level-1 step); 1 otherwise."""
+        from nornir_buildmanager.operations import crushlevels
+        params = crushlevels.filter_crush_params(FilterNode)
+        held = crushlevels.held_params(FilterNode, FilterNode.TilePyramid, Downsample) if params is not None else None
+        if params is None or held is None:
+            return 1.0
+        return float(held.step) / float(params.step)
+
+    @staticmethod
     def CrushedScoreUnits(FilterNode) -> str | None:
         """Units of a crushed filter's prune scores, recorded on its Prune map; None for a legacy filter.
 
-        Scores are sums of pixel standard deviations. A crushed tile is scored in its stored codes,
-        unscaled, and one code is one noise step (``k * sigma`` counts), so a featureless tile scores
-        about the same in every section and volume whatever its brightness or contrast span. Crushed
-        thresholds are therefore on their own scale, not the 8-bit scale of legacy tiles.
+        Scores are sums of pixel standard deviations. A crushed tile is scored in level-1 codes, one code
+        per noise step (``k * sigma`` counts): a coarser level's codes have their own step
+        (``crushlevels``), and its scores are multiplied by that step over the level-1 step
+        (:meth:`LevelCodeScale`). A featureless tile scores about the same in every section and volume
+        whatever its brightness or contrast span. Crushed thresholds are therefore on their own scale,
+        not the 8-bit scale of legacy tiles.
 
         Scores used to be rescaled by ``255 / CrushCodeSpan`` to imitate the legacy scale, but the
         span differs per section and from the legacy contrast cutoffs: on RC3 they came out 3-5x below

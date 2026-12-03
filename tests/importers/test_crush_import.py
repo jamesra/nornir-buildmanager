@@ -126,7 +126,7 @@ class TestCrushHelpers(unittest.TestCase):
     def test_prune_score_units(self) -> None:
         crushed = FilterNode.Create('Quantized', **PARAMS.to_attributes())
         crushed.SetContrastValues(5.0, 56.0, None)
-        self.assertEqual(PruneObj.CrushedScoreUnits(crushed), 'NoiseSteps')
+        self.assertEqual(PruneObj.CrushedScoreUnits(crushed), 'Level1NoiseSteps')
         legacy = FilterNode.Create('Raw8')
         legacy.SetContrastValues(5.0, 56.0, None)
         self.assertIsNone(PruneObj.CrushedScoreUnits(legacy))

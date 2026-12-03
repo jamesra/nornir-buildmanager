@@ -6,7 +6,6 @@ import os
 import nornir_buildmanager
 from nornir_buildmanager.volumemanager import ImageNode, InputTransformHandler, LevelNode, PyramidLevelHandler, \
     XContainerElementWrapper
-import nornir_imageregistration
 import nornir_shared.checksum
 from nornir_shared import prettyoutput as prettyoutput
 
@@ -138,8 +137,9 @@ class ImageSetBaseNode(InputTransformHandler,
 
         OutputImage.Path = SourceImage.Path
 
-        nornir_imageregistration.Shrink(SourceImage.FullPath, OutputImage.FullPath,
-                                        float(SourceDownsample) / float(Downsample))
+        nornir_buildmanager.operations.tile.ShrinkAssembledImage(
+            SourceImage.FullPath, OutputImage.FullPath, float(SourceDownsample) / float(Downsample),
+            self.FindParent('Filter'), float(Downsample))
 
         # Record the derivation the same way BuildImagePyramid does so a later
         # pyramid pass can tell this child is current.  Write the raw attrib:

@@ -53,6 +53,9 @@ class _TileSet:
         self.MaxResLevel = finest
         self.FullPath = root
 
+    def FindParent(self, _tag):
+        return None  # no filter: an uncrushed tileset
+
     def UpdateOrAddChildByAttrib(self, new_level, _attrib):
         existing = self.levels.get(new_level.Downsample)
         if existing is not None:

@@ -51,6 +51,7 @@ from nornir_buildmanager.volumemanager import *
 from nornir_buildmanager.exceptions import NornirUserException
 import nornir_buildmanager.templates
 from nornir_buildmanager.operations import histogram_cleanup
+from nornir_buildmanager.operations import crushlevels
 from nornir_buildmanager.validation import transforms, image
 from nornir_shared.files import RemoveOutdatedFile, OutdatedFile, RemoveInvalidImageFile, ensure_directory, pin_directory_for_worker
 from nornir_shared.histogram import Histogram
@@ -1181,10 +1182,15 @@ def AutolevelAssembledImage(level_node: LevelNode, OutputFilterName: str, Logger
                                                GenerateData=False)
     os.makedirs(os.path.dirname(output_image.FullPath), exist_ok=True)
     temp_path = output_image.FullPath + '.tmp.png'
-    lut = display_range_lut(display_range, params.max_code)
     with Image.open(input_image.FullPath) as im:
+        chunk_text = getattr(im, 'text', {}).get(noise_crush.PNG_TEXT_KEY)
         codes = numpy.asarray(im)
-    leveled = lut[numpy.minimum(codes, params.max_code)]
+    # The display range is in level-1 codes; a coarser level holds its own quantization (crushlevels).
+    image_params = noise_crush.CrushParams.from_json(chunk_text) if chunk_text else params
+    level_range = display_range if image_params.same_quantization(params) else \
+        tuple(float(v) for v in noise_crush.convert_codes(display_range, params, image_params))
+    lut = display_range_lut(cast(tuple[float, float], level_range), image_params.max_code)
+    leveled = lut[numpy.minimum(codes, image_params.max_code)]
     del codes
     with Image.fromarray(leveled) as out_im:
         out_im.save(temp_path, format='PNG')
@@ -1539,6 +1545,7 @@ def _ensure_tile_level_on_disk(tile_pyramid: Any, level: int, logger: logging.Lo
     # A level with fewer tiles than its source is partial (e.g. another process still building
     # it, or an interrupted build); BuildTilePyramids fills in only the missing tiles.
     if found > 0 and found >= expected:
+        RefreshCrushedTilePyramidLevel(tile_pyramid, level, logger)
         return
     logger.info("Tile pyramid level %s has %d of %d tiles; building it from the existing levels",
                 level_dir, found, expected)
@@ -1546,6 +1553,22 @@ def _ensure_tile_level_on_disk(tile_pyramid: Any, level: int, logger: logging.Lo
     if _count_tile_images(level_dir, image_ext) == 0:
         raise ValueError(f"Tile pyramid level {level_dir} has no tiles and could not be built from "
                          f"the existing levels of {tile_pyramid.FullPath}")
+
+
+def RefreshCrushedTilePyramidLevel(tile_pyramid: Any, level: float, logger: logging.Logger) -> bool:
+    """Rebuild a crushed tile pyramid's stale coarse levels when *level* is one of them; True when it rebuilt.
+
+    A level coarser than 1 built before the level rule (``crushlevels``) holds level-1 codes. Readers of that level
+    (Assemble, Prune) call this first, so the pipeline replaces such levels on its own. BuildTilePyramids rebuilds
+    every stale level, from the level above, and records the rule.
+    """
+    level_node = tile_pyramid.GetLevel(level) if tile_pyramid.HasLevels else None
+    if level_node is None or crushlevels.level_is_current(level_node, tile_pyramid.FindParent('Filter')):
+        return False
+    logger.info("Tile pyramid level %s of %s was quantized before the level rule; rebuilding its coarse levels",
+                level, tile_pyramid.FullPath)
+    tile_pyramid.GenerateLevels([level])
+    return True
 
 
 def _count_tile_images(level_dir: str, image_ext: str) -> int:
@@ -1631,6 +1654,10 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
         for name, value in crush_params.to_attributes().items():
             if OutputFilterNode.attrib.get(name) != value:
                 OutputFilterNode.attrib[name] = value
+        # And the histogram: BuildImagePyramid quantizes the coarser images from it (crushlevels).
+        input_histogram = filter_node.CodeHistogram
+        if OutputFilterNode is not filter_node and input_histogram is not None:
+            OutputFilterNode.SetCodeHistogram(input_histogram)
 
     PyramidLevels = nornir_shared.misc.SortedListFromDelimited(kwargs.get('Levels', [1, 2, 4, 8, 16, 32, 64, 128, 256]))
 
@@ -1714,10 +1741,18 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
     except FileNotFoundError:
         pass
 
-    if crush_params is not None and os.path.exists(image_node.FullPath) and \
-            noise_crush.read_crush_params(image_node.FullPath) is None:
+    # The codes the tiles at this level hold: their level's own quantization under the level rule (crushlevels).
+    tile_params = crushlevels.held_params(filter_node, filter_node.TilePyramid, thisLevel) \
+        if crush_params is not None else None
+    image_params = noise_crush.read_crush_params(image_node.FullPath) \
+        if crush_params is not None and os.path.exists(image_node.FullPath) else None
+    if crush_params is not None and os.path.exists(image_node.FullPath) and image_params is None:
         # Assembled before crushed filters kept their codes: contrast-stretched and unlabelled.
         Logger.warning("Replacing %s: assembled from a crushed filter without crush metadata", image_node.FullPath)
+        os.remove(image_node.FullPath)
+    elif tile_params is not None and image_params is not None and not tile_params.same_quantization(image_params):
+        # Assembled from tiles quantized another way (before the level rule rebuilt this level).
+        Logger.warning("Replacing %s: assembled from tiles of another quantization", image_node.FullPath)
         os.remove(image_node.FullPath)
     elif crush_params is not None and os.path.exists(image_node.FullPath) and             image_node.attrib.get('TileGainsChecksum') != filter_node.attrib.get('TileGainsChecksum'):
         # Crushed tiles are gain-corrected while assembling (see Tile value_scale).
@@ -1747,7 +1782,7 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
         # tile's own maximum, so the assembled image keeps the codes (RC1_Crush, 2026-11).
         mosaicTileset = nornir_imageregistration.mosaic_tileset.CreateFromMosaic(
             mosaic, ImageDir, image_to_source_space_scale=thisLevel,
-            tile_value_scale=crush_params.max_code if crush_params is not None else None)
+            tile_value_scale=tile_params.max_code if tile_params is not None else None)
         if RequestedBoundingBox is None:
             _warn_if_mosaic_origin_is_negative(mosaicTileset, transform_node.FullPath, Logger)
 
@@ -1767,9 +1802,9 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
             mosaicImage = nornir_imageregistration.CropImage(mosaicImage, Xo, Yo, Width, Height)
             maskImage = nornir_imageregistration.CropImage(maskImage, Xo, Yo, Width, Height)
 
-        if crush_params is not None:
+        if tile_params is not None:
             noise_crush.save_crushed_png(tempOutputFullPath,
-                                         noise_crush.codes_from_unit_image(mosaicImage, crush_params), crush_params)
+                                         noise_crush.codes_from_unit_image(mosaicImage, tile_params), tile_params)
         else:
             nornir_imageregistration.SaveImage(tempOutputFullPath, mosaicImage, bpp=OutputFilterNode.BitsPerPixel)  # type: ignore[arg-type]
         nornir_imageregistration.SaveImage(tempMaskOutputFullPath, maskImage)  # type: ignore[arg-type]
@@ -3013,6 +3048,41 @@ def _refresh_parent_filesize_checksum(parent: ImageNode) -> str | None:
     return live
 
 
+def _read_crush_params_or_none(path: str) -> noise_crush.CrushParams | None:
+    """The ``nornir_crush`` parameters of an image file, or None when it has none or cannot be opened."""
+    try:
+        return noise_crush.read_crush_params(path)
+    except (OSError, ValueError):
+        return None
+
+
+def ShrinkAssembledImage(source_path: str, target_path: str, scale: float, filter_node: Any,
+                         target_downsample: float) -> None:
+    """Shrink an assembled image to a coarser level of its ImageSet.
+
+    A crushed image is decoded to counts, shrunk in float and quantized with the target level's own parameters
+    (``crushlevels``); masks, uncrushed images, and crushed filters without a usable code histogram are shrunk as
+    before (``nornir_imageregistration.Shrink``).
+    """
+    target = crushlevels.level_params(filter_node, target_downsample)
+    source = _read_crush_params_or_none(source_path) if target is not None else None
+    if target is not None and source is not None and float(target_downsample) > 1:
+        noise_crush.shrink_crushed_file(source_path, target_path, scale, source, target)
+    else:
+        nornir_imageregistration.Shrink(source_path, target_path, scale)
+
+
+def _assembled_image_quantization_stale(source_path: str, target_path: str, filter_node: Any,
+                                        target_downsample: float) -> bool:
+    """True when a crushed assembled image at a coarse level is not quantized with that level's rule parameters."""
+    if float(target_downsample) <= 1:
+        return False
+    target = crushlevels.level_params(filter_node, target_downsample)
+    if target is None or _read_crush_params_or_none(source_path) is None:
+        return False
+    return not target.same_quantization(_read_crush_params_or_none(target_path))
+
+
 def BuildImagePyramid(image_set_node: ImageSetNode,
                       Levels: Sequence[int | float] | str | int | float | None = None,
                       Interlace: bool = True,
@@ -3045,6 +3115,7 @@ def BuildImagePyramid(image_set_node: ImageSetNode,
 
     SaveImageSet = False
     shrunk_this_call: set[float] = set()
+    filter_node = image_set_node.FindParent('Filter')
 
     for i in range(1, len(PyramidLevels)):
         SourceLevel = PyramidLevels[i - 1]
@@ -3072,10 +3143,15 @@ def BuildImagePyramid(image_set_node: ImageSetNode,
             child=TargetImageNode if child_exists else None,
             child_path=TargetImageNode.FullPath,
             parent_dirty=parent_dirty)
+        if not buildLevel and child_exists and _assembled_image_quantization_stale(
+                SourceImageNode.FullPath, TargetImageNode.FullPath, filter_node, float(thisLevel)):
+            Logger.info('Rebuilding %s: quantized before the level rule', TargetImageNode.FullPath)
+            buildLevel = True
 
         if buildLevel:
             scale = SourceLevel / thisLevel
-            nornir_imageregistration.Shrink(SourceImageNode.FullPath, TargetImageNode.FullPath, scale)
+            ShrinkAssembledImage(SourceImageNode.FullPath, TargetImageNode.FullPath, scale, filter_node,
+                                 float(thisLevel))
             SaveImageSet = True
 
             Logger.info('Shrunk ' + TargetImageNode.FullPath)
@@ -3177,6 +3253,13 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
 
     prettyoutput.Log("Checking path for unbuilt pyramids: " + InputPyramidFullPath)
 
+    # Crushed filters: every level coarser than 1 is quantized with its own step (crushlevels). A level built before
+    # the rule, or with another histogram, is stale: rebuild it with every other existing level, from the level above.
+    filter_node = PyramidNode.FindParent('Filter')
+    crush_rule = crushlevels.rule_applies(filter_node)
+    if crush_rule and any(not crushlevels.level_is_current(level, filter_node) for level in PyramidNode.Levels):
+        PyramidLevels = sorted(frozenset(PyramidLevels) | {level.Downsample for level in PyramidNode.Levels})
+
     PyramidLevels = _InsertExistingLevelIfMissing(PyramidNode, PyramidLevels)
 
     # Ensure each level is unique
@@ -3213,6 +3296,12 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
         InputTileDir = os.path.join(InputPyramidFullPath, upLevelPathStr)
         OutputTileDir = os.path.join(InputPyramidFullPath, thisLevePathlStr)
 
+        # Under the level rule, a level whose recorded quantization is not the rule's is rebuilt whole.
+        crush_target = crushlevels.level_params(filter_node, thisLevel) if crush_rule else None
+        crush_source = crushlevels.held_params(filter_node, PyramidNode, upLevel) if crush_rule else None
+        rebuild_level = crush_target is not None and not crushlevels.level_is_current(thisLevelNode, filter_node)
+        level_failed = False
+
         # Basename sets only — avoid full glob path lists + duplicate frozensets per level.
         SourceFilesTask = local_thread_pool.add_task(
             f"Get Source Files {InputTileDir}",
@@ -3225,7 +3314,7 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
         if len(SourceFileBaseNames) > 0:
             os.makedirs(OutputTileDir, exist_ok=True)
 
-        if (len(DestFileBaseNames) == PyramidNode.NumberOfTiles and
+        if (not rebuild_level and len(DestFileBaseNames) == PyramidNode.NumberOfTiles and
                 len(SourceFileBaseNames) == len(DestFileBaseNames)):
 
             # If the first pair of files are not out of data assume the 
@@ -3246,6 +3335,9 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
 
         with nornir_pools.InstrumentedThreadPoolExecutor('tile-pyramid') as executor:
             tasks = []
+            if rebuild_level:
+                DestFileIsValid.extend((filename, False) for filename in ExistingDestFiles)
+                ExistingDestFiles = frozenset()
             for filename in ExistingDestFiles:
                 outputFile = os.path.join(OutputTileDir, filename)
                 inputFile = os.path.join(InputTileDir, filename)
@@ -3331,7 +3423,11 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                 LevelHeaderPrinted = True
 
             taskStr = "{0} -> {1}".format(inputFile, outputFile)
-            t = pool.add_task(taskStr, nornir_imageregistration.Shrink, inputFile, outputFile, shrinkFactor)
+            if crush_target is not None and crush_source is not None:
+                t = pool.add_task(taskStr, noise_crush.shrink_crushed_file, inputFile, outputFile, shrinkFactor,
+                                  crush_source, crush_target)
+            else:
+                t = pool.add_task(taskStr, nornir_imageregistration.Shrink, inputFile, outputFile, shrinkFactor)
             t.filename = filename
             t.inputFile = inputFile
             taskList.append(t)
@@ -3361,6 +3457,7 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                             DestIsValid.remove(t.filename)
 
                 if RemoveSource:
+                    level_failed = True
                     if not nornir_shared.images.IsValidImage(t.inputFile):
                         prettyoutput.LogErr(
                             '\n*** Suspected bad input file to pyramid, deleting the source image.  Rerun scripts to attempt adding the file again.\n')
@@ -3371,6 +3468,14 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
 
         # Save the list of files we know are good as input the next iteration
         PreviouslyGeneratedOutputFiles = frozenset(DestIsValid)
+
+        # Only a level whose every tile was written under the rule records its quantization; else it stays stale.
+        if crush_target is not None and not level_failed and len(SourceFileBaseNames) > 0:
+            if crushlevels.record_level(thisLevelNode, crush_target):
+                SavePyramidNode = True
+
+    if crush_rule and crushlevels.update_rule(PyramidNode, filter_node, PyramidNode.Levels):
+        SavePyramidNode = True
 
     if pool is not None:
         # pool.shutdown()
@@ -3685,6 +3790,7 @@ def BuildTilesetLevelWithPillow(SourcePath: str, DestPath: str, DestGridDimensio
                                 FilePrefix: str, FilePostfix: str, temp_input_dir: str | None, temp_output_dir: str, pool=None,
                                 memory_inputs: tileset_functions.TileMemoryCache | None = None,
                                 memory_outputs: tileset_functions.TileMemoryCache | None = None,
+                                crush_params: noise_crush.CrushParams | None = None,
                                 **kwargs) -> list[tuple[int, int]]:
     """
     :param SourcePath:
@@ -3698,6 +3804,8 @@ def BuildTilesetLevelWithPillow(SourcePath: str, DestPath: str, DestGridDimensio
     :param memory_inputs: Tiles of the finer level held in RAM; read in preference to the temp directory
     :param memory_outputs: When given, this level's tiles are kept here for the next level and not written to
         ``temp_output_dir``
+    :param crush_params: For a crushed tileset, this level's quantization (``crushlevels.level_params``); None
+        copies the codes through the shrink
     :return: Parent tile coordinates missing from DestPath after the build.
     """
 
@@ -3746,7 +3854,8 @@ def BuildTilesetLevelWithPillow(SourcePath: str, DestPath: str, DestGridDimensio
             move_to_destination=mover.submit,
             source_tile_names=source_tile_names,
             memory_inputs=memory_inputs,
-            memory_outputs=memory_outputs)
+            memory_outputs=memory_outputs,
+            crush_params=crush_params)
 
     try:
         with nornir_pools.InstrumentedThreadPoolExecutor('tile-rows', 
@@ -3829,7 +3938,8 @@ def _build_rescaled_tileset_level(source_level, dest_level, source_grid: tuple[i
                                   dest_grid: tuple[int, int], tile_dim: tuple[int, int], file_prefix: str,
                                   file_postfix: str, temp_input_dir: str | None,
                                   memory_inputs: tileset_functions.TileMemoryCache | None,
-                                  Logger: logging.Logger) -> None:
+                                  Logger: logging.Logger,
+                                  crush_params: noise_crush.CrushParams | None = None) -> None:
     """Build *dest_level* by resampling all of *source_level* by source / dest downsample.
 
     For the coarsest level, whose downsample need not be twice the finer one's, so the 2x2-parent
@@ -3840,10 +3950,13 @@ def _build_rescaled_tileset_level(source_level, dest_level, source_grid: tuple[i
     :param source_grid: (rows, columns) of the finer level
     :param dest_grid: (rows, columns) of the level built
     :param tile_dim: (height, width) of a tile
+    :param crush_params: For a crushed tileset, *dest_level*'s quantization (``crushlevels.level_params``): the
+        finer level is decoded to counts, resampled in float and quantized with it. None copies the codes.
     """
     tile_height, tile_width = tile_dim
     composite: Image.Image | None = None
     crush_texts: list[str] = []
+    counts: NDArray | None = None  # Level rule: the finer level in counts, each tile decoded with its own chunk
     for iy in range(source_grid[0]):
         for ix in range(source_grid[1]):
             name = nornir_buildmanager.templates.Current.GridTileName(file_prefix, ix, iy, file_postfix)
@@ -3864,6 +3977,14 @@ def _build_rescaled_tileset_level(source_level, dest_level, source_grid: tuple[i
                     composite = Image.new(source.mode, (source_grid[1] * tile_width, source_grid[0] * tile_height),
                                           color=0)
                 composite.paste(source, box=(ix * tile_width, iy * tile_height))
+                if crush_params is not None and crush_text:
+                    held = noise_crush.CrushParams.from_json(crush_text)
+                    if counts is None:  # Empty space is code 0, which decodes to the offset
+                        counts = numpy.full((source_grid[0] * tile_height, source_grid[1] * tile_width),
+                                            held.offset, dtype=numpy.float32)
+                    tile_counts = noise_crush.counts_for_resampling(numpy.asarray(source), held)
+                    counts[iy * tile_height:iy * tile_height + tile_counts.shape[0],
+                           ix * tile_width:ix * tile_width + tile_counts.shape[1]] = tile_counts
 
     if composite is None:
         Logger.warning("Tileset level %s not built: level %s has no tiles", dest_level.Downsample,
@@ -3873,11 +3994,19 @@ def _build_rescaled_tileset_level(source_level, dest_level, source_grid: tuple[i
     # Resample over an exact box, so a pixel maps by exactly the downsample ratio, not by rounded sizes.
     scale = float(source_level.Downsample) / float(dest_level.Downsample)
     resized_size = (max(1, int(composite.size[0] * scale)), max(1, int(composite.size[1] * scale)))
-    resized = composite.resize(resized_size, resample=Image.Resampling.LANCZOS,
-                               box=(0, 0, resized_size[0] / scale, resized_size[1] / scale))
-    del composite
+    resize_box = (0, 0, resized_size[0] / scale, resized_size[1] / scale)
     pnginfo = None
-    if crush_texts:
+    if counts is not None and crush_params is not None:
+        # Level rule: shrink in counts, quantize with this level's own parameters.
+        resized = Image.fromarray(noise_crush.resize_counts_to_codes(counts, crush_params, resized_size,
+                                                                     box=resize_box))
+        del counts
+        pnginfo = PngInfo()
+        pnginfo.add_text(noise_crush.PNG_TEXT_KEY, noise_crush.level_chunk_text(crush_texts[0], crush_params))
+    else:
+        resized = composite.resize(resized_size, resample=Image.Resampling.LANCZOS, box=resize_box)
+    del composite
+    if crush_texts and pnginfo is None:
         # Lanczos rings past the top code at sharp edges; codes above max_code do not exist.
         max_code = noise_crush.CrushParams.from_json(crush_texts[0]).max_code
         codes = numpy.asarray(resized)
@@ -3904,11 +4033,12 @@ def _build_rescaled_tileset_level(source_level, dest_level, source_grid: tuple[i
 def _build_final_tileset_level(tile_set_node, source_level, final_downsample: int, finest_grid: tuple[int, int],
                                finest_downsample: float, temp_input_dir: str | None,
                                memory_inputs: tileset_functions.TileMemoryCache | None, force: bool,
-                               Logger: logging.Logger):
+                               Logger: logging.Logger, filter_node: Any = None):
     """Build or check the coarsest level, at a downsample that need not be a power of 2 (tileset_final_downsample).
 
     :param finest_grid: (rows, columns) of the finest level, at *finest_downsample*
     :param force: Rebuild even if the level exists, because *source_level* was rebuilt in this run
+    :param filter_node: The tileset's filter; a crushed one quantizes the level with its own parameters (crushlevels)
     """
     grid = (math.ceil(finest_grid[0] * finest_downsample / final_downsample),
             math.ceil(finest_grid[1] * finest_downsample / final_downsample))
@@ -3919,7 +4049,7 @@ def _build_final_tileset_level(tile_set_node, source_level, final_downsample: in
             force = True
         elif not force:
             valid, _reason = level.IsValid()
-            force = not valid
+            force = not valid or not crushlevels.level_is_current(level, filter_node)
         if not force:
             return
         level.Clean("Final tileset level is out of date")
@@ -3927,10 +4057,13 @@ def _build_final_tileset_level(tile_set_node, source_level, final_downsample: in
     level.GridDimX = grid[1]
     level.GridDimY = grid[0]
     yield tile_set_node
+    level_crush = crushlevels.level_params(filter_node, final_downsample)
     _build_rescaled_tileset_level(
         source_level, level, (int(source_level.GridDimY), int(source_level.GridDimX)), grid,
         (tile_set_node.TileYDim, tile_set_node.TileXDim), tile_set_node.FilePrefix, tile_set_node.FilePostfix,
-        temp_input_dir, memory_inputs, Logger)
+        temp_input_dir, memory_inputs, Logger, crush_params=level_crush)
+    if level_crush is not None:
+        crushlevels.record_level(level, level_crush)
     yield tile_set_node
     prettyoutput.Log(f"\nTileset level {final_downsample} completed")
 
@@ -3954,6 +4087,9 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
         Logger = logging.getLogger(__name__)
 
     MinResolutionLevel = tile_set_node.MaxResLevel
+    # Crushed tilesets: each level coarser than 1 is quantized with its own step (crushlevels); a level built before
+    # the rule, or with another histogram, is rebuilt.
+    filter_node = tile_set_node.FindParent('Filter')
 
     input_temp_dir = get_temp_dir_for_tileset_level(MinResolutionLevel)
     temp_level_paths = [input_temp_dir]  # Paths to levels we generate to ensure temp directories are cleaned later
@@ -4037,6 +4173,10 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
 
         # Check to make sure the level hasn't already been generated and we've just missed the
         [Valid, Reason] = NextLevelNode.IsValid()
+        if Valid and not crushlevels.level_is_current(NextLevelNode, filter_node):
+            Valid = False
+            Logger.info("Tileset level %s was quantized before the level rule; rebuilding it: %s",
+                        NextLevelNode.Downsample, NextLevelNode.FullPath)
         if Valid and NextLevelNode.attrib.get(LINEAGE_COMPLETE_ATTRIB) != '1':
             # IsValid spot-checks one tile of the last column, so a run killed mid-level looks complete. Every parent
             # tile with a source tile in the finer level must exist (RC1_Crush 194: levels 2+ about half built).
@@ -4075,12 +4215,16 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
                                         temp_output_dir=output_temp_dir,
                                         pool=pool,
                                         memory_inputs=memory_inputs,
-                                        memory_outputs=memory_outputs)
+                                        memory_outputs=memory_outputs,
+                                        crush_params=crushlevels.level_params(filter_node, NextLevelNode.Downsample))
             if memory_inputs is not None:
                 memory_inputs.clear()  # Whatever the level did not consume is not needed again
             memory_inputs = memory_outputs
             if not missing_after_build:
                 NextLevelNode.attrib[LINEAGE_COMPLETE_ATTRIB] = '1'
+            level_params = crushlevels.level_params(filter_node, NextLevelNode.Downsample)
+            if level_params is not None:
+                crushlevels.record_level(NextLevelNode, level_params)
 
             # This was a lot of work, make sure it is saved before queueing the next level
             yield tile_set_node
@@ -4100,9 +4244,13 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
             and (HighestDownsample is None or final_downsample <= float(HighestDownsample))):
         yield from _build_final_tileset_level(
             tile_set_node, MinResolutionLevel, final_downsample, finest_grid, finest_downsample,
-            input_temp_dir, memory_inputs, force=level_rebuilt, Logger=Logger)
+            input_temp_dir, memory_inputs, force=level_rebuilt, Logger=Logger, filter_node=filter_node)
     if memory_inputs is not None:
         memory_inputs.clear()
+
+    if crushlevels.rule_applies(filter_node) and \
+            crushlevels.update_rule(tile_set_node, filter_node, tile_set_node.Levels):
+        yield tile_set_node
 
     tileset_functions.ClearTempDirectories(temp_level_paths)
     return

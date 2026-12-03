@@ -18,6 +18,11 @@ The rules mirror ``Viking-Net4.8/Clients/VolumeModel/CrushInfo.cs`` (``AutoRange
 
 Per-tile gain (the ``nornir_crush`` PNG chunk) is not applied: assembled tilesets carry no per-tile chunk, and a
 gain-first import already divided the tiles by their gain before quantizing.
+
+Levels coarser than 1 of a tileset marked ``CrushLevelRule="1"`` hold their own codes: each ``<Level>`` records its
+``CrushStep`` and ``CrushOffset`` (counts ~ ``(code + 0.5) * step + offset``, as at level 1). The window and gamma stay
+in level-1 codes; :func:`display_lut` converts a level's codes to level-1 codes first, so every level shows the same
+gray for the same counts.
 """
 
 from __future__ import annotations
@@ -59,6 +64,8 @@ class CrushInfo:
     bits: int
     display_range: Optional[Tuple[float, float]] = None
     histogram: Optional[Tuple[int, ...]] = None
+    #: ``(downsample, step, offset)`` of each level coarser than 1 that has its own quantization (``CrushLevelRule``).
+    levels: tuple[tuple[float, float, float], ...] = ()
 
     @property
     def is_supported(self) -> bool:
@@ -67,10 +74,13 @@ class CrushInfo:
 
     @staticmethod
     def from_attributes(
-        attributes: Mapping[str, str], histogram: Optional[Sequence[int]] = None
+        attributes: Mapping[str, str],
+        histogram: Optional[Sequence[int]] = None,
+        levels: Sequence[tuple[float, float, float]] = (),
     ) -> Optional["CrushInfo"]:
         """Crush parameters from ``Crush*`` attributes (VikingXML tileset or Nornir filter), or None when the element is
-        not marked crushed or its attributes are unusable. ``histogram`` is the per-code pixel count, if known."""
+        not marked crushed or its attributes are unusable. ``histogram`` is the per-code pixel count, if known;
+        ``levels`` the ``(downsample, step, offset)`` of coarse levels with their own quantization (:func:`level_rules`)."""
         if _attr_ci(attributes, "CrushVersion") is None:
             return None
         step, bits = _float(attributes, "CrushStep"), _float(attributes, "CrushBits")
@@ -80,7 +90,7 @@ class CrushInfo:
         low, high = _float(attributes, "CrushDisplayMin"), _float(attributes, "CrushDisplayMax")
         display = (low, high) if low is not None and high is not None and high > low else None
         counts = tuple(int(v) for v in histogram) if histogram is not None and len(histogram) else None
-        return CrushInfo(int(step), int(offset or 0), int(bits), display, counts)
+        return CrushInfo(int(step), int(offset or 0), int(bits), display, counts, tuple(levels))
 
     @staticmethod
     def from_element(element: ElementTree.Element) -> Optional["CrushInfo"]:
@@ -93,7 +103,15 @@ class CrushInfo:
                 except ValueError:
                     histogram = None
                 break
-        return CrushInfo.from_attributes(element.attrib, histogram)
+        return CrushInfo.from_attributes(element.attrib, histogram, level_rules(element.attrib, list(element)))
+
+    def level_codes(self, downsample: float) -> np.ndarray:
+        """Level-1 code positions of the 256 stored codes at *downsample* (the codes themselves at level 1)."""
+        codes = np.arange(256, dtype=np.float64)
+        for (level, step, offset) in self.levels:
+            if float(level) == float(downsample) and float(downsample) > 1:
+                return ((codes + 0.5) * step + offset - self.offset) / self.step - 0.5
+        return codes
 
     def _histogram_range(self, low_fraction: float, high_fraction: float) -> Optional[Tuple[float, float]]:
         """The codes holding the given fractions of the pixels, skipping bin 0 (the empty section edge)."""
@@ -147,18 +165,46 @@ class CrushInfo:
         return self.auto_gamma(round(low), round(high))
 
 
+def level_rules(
+    attributes: Mapping[str, str], level_elements: Sequence[object]
+) -> tuple[tuple[float, float, float], ...]:
+    """``(downsample, step, offset)`` of the ``<Level>`` children with their own quantization.
+
+    Empty unless the pyramid or tileset is marked ``CrushLevelRule="1"``. *level_elements* may hold other children;
+    each needs an ``attrib`` mapping (an ElementTree element or a Nornir LevelNode).
+    """
+    if _attr_ci(attributes, "CrushLevelRule") != "1":
+        return ()
+    rules = []
+    for element in level_elements:
+        tag = str(getattr(element, "tag", "")).split("}")[-1].lower()
+        attrib = getattr(element, "attrib", None)
+        if tag != "level" or not isinstance(attrib, Mapping):
+            continue
+        downsample, step = _float(attrib, "Downsample"), _float(attrib, "CrushStep")
+        offset = _float(attrib, "CrushOffset")
+        if downsample is not None and downsample > 1 and step is not None and step > 0 and offset is not None:
+            rules.append((downsample, step, offset))
+    return tuple(rules)
+
+
 def display_lut(
-    crush: CrushInfo, window: Optional[Tuple[float, float]] = None, gamma: Optional[float] = None
+    crush: CrushInfo,
+    window: Optional[Tuple[float, float]] = None,
+    gamma: Optional[float] = None,
+    downsample: float = 1,
 ) -> np.ndarray:
     """A 256-entry uint8 table mapping a stored code to its displayed gray, with Viking's window and gamma.
 
     ``window`` (in 0..1 sample units) and ``gamma`` default to the section's Auto values; they are the hook for a later
     per-section contrast override. Codes are never negative, so code 0 stays black unless the window starts above it.
+    Both are in level-1 codes; a coarser *downsample* with its own quantization (``CrushInfo.levels``) is converted
+    to level-1 codes first.
     """
     low, high = window if window is not None else crush.default_window()
     gamma = crush.default_gamma() if gamma is None else gamma
     gamma = min(max(gamma, 0.25), 4.0)
-    samples = np.arange(256, dtype=np.float64) / STORAGE_MAXIMUM
+    samples = crush.level_codes(downsample) / STORAGE_MAXIMUM
     windowed = np.clip((samples - low) / max(high - low, 1e-6), 0.0, 1.0)
     shown = windowed ** (1.0 / max(gamma, 0.01))
     return np.rint(shown * 255.0).astype(np.uint8)

@@ -861,13 +861,17 @@ def _prefetch_tiles(tileset: ResolvedTileset, requests: Iterable[tuple[int, Tile
         fetch(downsample, by_downsample[downsample])
 
 
-def _tile_layout(tileset: ResolvedTileset) -> TileLayout:
-    """Tile naming and pixel size of *tileset*."""
+def _tile_layout(tileset: ResolvedTileset, downsample: int = 1) -> TileLayout:
+    """Tile naming and pixel size of *tileset*, with the display table of its level at *downsample*.
+
+    A quantized tileset's coarse levels can hold their own codes (``CrushLevelRule``); the table maps them to the
+    same gray as level 1.
+    """
     lut = None
     if tileset.crush is not None and tileset.crush.is_supported:
         from annotation_crops.crush_display import display_lut
 
-        lut = display_lut(tileset.crush)
+        lut = display_lut(tileset.crush, downsample=downsample)
     return TileLayout(tileset.prefix, tileset.postfix, tileset.tile_shape.x, tileset.tile_shape.y, lut)
 
 
@@ -1048,7 +1052,6 @@ def _run_stitch_jobs(
     blank_crops: list[BlankCrop] = []
     level_dirs = tileset.level_dirs
     tile_shape = tileset.tile_shape
-    layout = _tile_layout(tileset)
     by_d: dict[int, list[StitchJob]] = {}
     for job in jobs:
         by_d.setdefault(job.downsample, []).append(job)
@@ -1064,6 +1067,7 @@ def _run_stitch_jobs(
         for downsample in sorted(by_d):
             level_dir = level_dirs.get(downsample)
             group = by_d[downsample]
+            layout = _tile_layout(tileset, downsample)
             if not level_dir:
                 _logger.warning("No tileset level for downsample %s, skipping stitch", downsample)
                 stitch_offset += len(group)
@@ -1557,13 +1561,20 @@ def _resolve_tileset(
 
 
 def _filter_crush(filter_node: Any) -> Any:
-    """Display parameters of a quantized filter (its ``Crush*`` attributes and ``CodeHistogram``), or None."""
-    from annotation_crops.crush_display import CrushInfo
+    """Display parameters of a quantized filter (its ``Crush*`` attributes and ``CodeHistogram``), or None.
+
+    The coarse levels of its Tileset that hold their own quantization (``CrushLevelRule``) are included.
+    """
+    from annotation_crops.crush_display import CrushInfo, level_rules
 
     attributes = getattr(filter_node, "attrib", None)
     if not isinstance(attributes, Mapping):
         return None
-    return CrushInfo.from_attributes(attributes, getattr(filter_node, "CodeHistogram", None))
+    tileset = getattr(filter_node, "Tileset", None)
+    tileset_attributes = getattr(tileset, "attrib", None)
+    levels = level_rules(tileset_attributes, list(tileset.findall("Level"))) \
+        if tileset is not None and isinstance(tileset_attributes, Mapping) else ()
+    return CrushInfo.from_attributes(attributes, getattr(filter_node, "CodeHistogram", None), levels)
 
 
 def _missing_tileset(message: str, fail_missing: bool) -> None:

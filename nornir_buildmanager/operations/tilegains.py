@@ -72,14 +72,20 @@ def mosaic_placements(mosaic: nornir_imageregistration.Mosaic, tile_height: floa
 
 def _counts_reader(level_path: str, names: dict[int, str], crush: noise_crush.CrushParams | None,
                    cutoffs: tuple[float, float] | None):
-    """Reader returning a tile in counts (clipped pixels 0). Crushed: inflate codes; legacy: undo the contrast stretch."""
+    """Reader returning a tile in counts (clipped pixels 0). Crushed: inflate codes; legacy: undo the contrast stretch.
+
+    A crushed tile is decoded with the parameters in its own ``nornir_crush`` chunk when it has one: levels coarser
+    than 1 have their own step and offset (``crushlevels``), not the filter's.
+    """
 
     def read(tile: int) -> np.ndarray:
         with Image.open(os.path.join(level_path, names[tile])) as im:
+            chunk_text = getattr(im, 'text', {}).get(noise_crush.PNG_TEXT_KEY) if crush is not None else None
             values = np.asarray(im)
         if crush is not None:
-            counts = noise_crush.uncrush(values, crush, dtype=np.float32)
-            counts[(values == 0) | (values >= crush.max_code)] = 0.0
+            held = noise_crush.CrushParams.from_json(chunk_text) if chunk_text else crush
+            counts = noise_crush.uncrush(values, held, dtype=np.float32)
+            counts[(values == 0) | (values >= held.max_code)] = 0.0
             return counts
         values = values.astype(np.float32)
         lo, hi = cutoffs if cutoffs is not None else (0.0, 255.0)
