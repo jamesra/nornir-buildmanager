@@ -110,6 +110,27 @@ class TestSolveImportTileGains(unittest.TestCase):
             self.assertAlmostEqual(gains.applied(5), gains.solved_gain(5))
             self.assertEqual(self._solve(tmp, tiles, reads=[]), gains)  # the cache keeps the saturated tiles
 
+    def test_clipped_strips_do_not_set_gains(self) -> None:
+        """RC3 1666/1619 (2026-12-02): overlaps of a clipped strip against a tissue strip set gains of 0.25-4.7.
+
+        A strip that is all clipped has no spread and was already skipped; the harm came from strips mostly clipped
+        but with some tissue left: their median is the clip value and their spread passes the texture test. Here the
+        tiles of columns 6-8 are overexposed over 70% of their pixels (the brighter tissue), the rest is tissue;
+        every tile has gain 1. Clipped pixels are not brightness, so the tissue tiles' gains must stay at 1.
+        On this regular grid the robust solve copes even with clipped pixels counted; the case that needed the fix
+        was real data (1619: tile 400 0.29 -> 0.88, gain range 0.29-2.16 -> 0.56-1.38; 1506 unchanged). This guards
+        the behaviour, it does not reproduce the failure.
+        """
+        tiles = _tiles({})
+        for number in range(GRID * GRID):
+            if number % GRID >= 6:
+                tile = tiles[number]
+                tile[tile > np.percentile(tile, 30)] = 65535
+        with tempfile.TemporaryDirectory() as tmp:
+            gains = self._solve(tmp, tiles)
+        spread = [abs(np.log(gains.solved_gain(n))) for n in range(GRID * GRID) if n % GRID <= 5]
+        self.assertLess(max(spread), 0.05)
+
     def test_a_section_without_clipped_tiles_keeps_its_gains_checksum(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             gains = self._solve(tmp, _tiles(GAINS))

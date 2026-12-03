@@ -1230,9 +1230,22 @@ def SolveImportTileGains(histogram_cache_path: str,
     clipped: dict[int, float] = {}
 
     def read_and_measure_clipping(tile: int) -> NDArray:
+        """The tile in counts with clipped pixels as NaN, so no overlap statistic counts them.
+
+        A clipped pixel's true count is unknown. Counted as 65535 in a strip median, an overexposed strip against
+        a tissue strip read as a 2-3x brightness ratio and set the gains: RC3 1666 got 0.25-4.7 from such overlaps
+        and 1619 0.29-2.2 (measured by the RC3 session, 2026-12-02). A strip that is mostly clipped now has too few
+        valid pixels and is skipped, like a blank one.
+        """
         image = read_tile(tile)
         clipped[tile] = noise_crush.clipped_fraction(image)
-        return image
+        clip = noise_crush.source_clip_value(np.asarray(image).dtype)
+        if clip is None or clipped[tile] == 0.0:
+            return image
+        values = np.asarray(image)
+        out = values.astype(np.float64 if values.dtype.itemsize > 2 else np.float32)
+        out[values == clip] = np.nan
+        return out
 
     started = time.perf_counter()
     result = tile_gains.compute_tile_gains(placements, read_and_measure_clipping, downsample, low=0.5,
