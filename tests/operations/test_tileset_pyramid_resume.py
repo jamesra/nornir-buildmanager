@@ -53,6 +53,10 @@ class _TileSet:
         self.MaxResLevel = finest
         self.FullPath = root
 
+    @property
+    def Levels(self) -> list[_Level]:
+        return [self.levels[ds] for ds in sorted(self.levels)]
+
     def FindParent(self, _tag):
         return None  # no filter: an uncrushed tileset
 

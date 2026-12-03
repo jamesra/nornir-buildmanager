@@ -16,6 +16,15 @@ import numpy as np
 from PIL import Image
 
 from nornir_buildmanager.operations import tile as tile_ops
+from nornir_buildmanager.volumemanager import (
+    BlockNode,
+    ChannelNode,
+    FilterNode,
+    LevelNode,
+    SectionNode,
+    TilesetNode,
+    VolumeManager,
+)
 
 _PREFIX = 'S'
 _POSTFIX = '.png'
@@ -50,6 +59,10 @@ class _TileSet:
         self.levels = {finest.Downsample: finest}
         self.MaxResLevel = finest
         self.FullPath = root
+
+    @property
+    def Levels(self) -> list[_Level]:
+        return [self.levels[ds] for ds in sorted(self.levels)]
 
     def FindParent(self, _tag):
         return None  # no filter: an uncrushed tileset
@@ -175,6 +188,58 @@ class TestTilesetPyramidFinalLevel(unittest.TestCase):
                 _build(tile_set, root)
 
             rebuild.assert_not_called()
+
+
+class TestTilesetLevelsPastTheFinalLevel(unittest.TestCase):
+    """A pyramid built before the final-level rule went on to coarser levels; a rebuild removes them."""
+
+    def test_levels_past_the_final_level_leave_the_disk_and_the_xml(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            volume_dir = os.path.join(root, 'volume')
+            volume = VolumeManager.Load(volume_dir, Create=True)
+            assert volume is not None
+            (_, block) = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
+            (_, section) = block.UpdateOrAddChildByAttrib(SectionNode.Create(1), 'Number')
+            (_, channel) = section.UpdateOrAddChildByAttrib(ChannelNode.Create('TEM'), 'Name')
+            (_, filter_node) = channel.UpdateOrAddChildByAttrib(FilterNode.Create('Leveled'), 'Name')
+            (_, tile_set) = filter_node.UpdateOrAddChildByAttrib(TilesetNode.Create(), 'Path')
+            tile_set.TileXDim = str(_TILE)
+            tile_set.TileYDim = str(_TILE)
+            tile_set.FilePrefix = _PREFIX
+            tile_set.FilePostfix = _POSTFIX
+            # 16x16 tiles at level 1: the section fits one tile at downsample 16 (tileset_final_downsample)
+            for downsample in (1, 2, 4, 8, 16, 32, 64):
+                (_, level) = tile_set.UpdateOrAddChildByAttrib(LevelNode.Create(downsample), 'Downsample')
+                grid = max(1, 16 // downsample)
+                level.GridDimX = grid
+                level.GridDimY = grid
+                os.makedirs(level.FullPath, exist_ok=True)
+                for y in range(grid):
+                    for x in range(grid):
+                        Image.fromarray(np.full((_TILE, _TILE), 100, dtype=np.uint8)).save(
+                            os.path.join(level.FullPath, _tile_name(x, y)))
+            VolumeManager.Save(volume)
+            stale_paths = [tile_set.GetLevel(ds).FullPath for ds in (32, 64)]
+            self.assertTrue(all(os.path.isdir(p) for p in stale_paths))
+
+            with mock.patch.object(tile_ops, 'get_temp_dir_for_tileset_level',
+                                   side_effect=lambda level: os.path.join(root, 'tmp', os.path.basename(level.FullPath))):
+                for node in tile_ops._build_tileset_pyramid_levels(tile_set):
+                    VolumeManager.Save(node)
+
+            self.assertFalse(any(os.path.exists(p) for p in stale_paths))
+            reloaded = VolumeManager.Load(volume_dir)
+            assert reloaded is not None
+            reloaded_tile_set = reloaded.find('Block/Section/Channel/Filter/Tileset')
+            assert reloaded_tile_set is not None
+            self.assertEqual([level.Downsample for level in reloaded_tile_set.Levels], [1, 2, 4, 8, 16])
+            for dirpath, _dirs, files in os.walk(volume_dir):
+                for name in files:
+                    if name == 'VolumeData.xml':
+                        with open(os.path.join(dirpath, name), encoding='utf-8') as f:
+                            text = f.read()
+                        self.assertNotIn('Downsample="32"', text)
+                        self.assertNotIn('Downsample="64"', text)
 
 
 if __name__ == '__main__':

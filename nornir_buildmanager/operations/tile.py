@@ -4068,6 +4068,20 @@ def _build_final_tileset_level(tile_set_node, source_level, final_downsample: in
     prettyoutput.Log(f"\nTileset level {final_downsample} completed")
 
 
+def _clean_levels_past_final(tile_set_node, final_downsample: float) -> bool:
+    """Clean the tileset levels coarser than *final_downsample*: their tiles on disk and their <Level> entries.
+
+    A pyramid built before the final-level rule (tileset_final_downsample) went on to coarser power-of-2
+    levels; Viking would still list them. Locked levels and no-delete mode are respected by Clean.
+
+    :returns: True when a level was cleaned, so the caller saves the tileset
+    """
+    stale = [level for level in tile_set_node.Levels if float(level.Downsample) > final_downsample]
+    for level in stale:
+        level.Clean(f"Tileset level {level.Downsample:g} is past the coarsest level {final_downsample:g}")
+    return len(stale) > 0
+
+
 # OK, now build/check the remaining levels of the tile pyramids
 def BuildTilesetPyramid(tile_set_node, HighestDownsample=None, pool=None, Logger: logging.Logger | None = None, **kwargs):
     """@TileSetNode"""
@@ -4247,6 +4261,10 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
             input_temp_dir, memory_inputs, force=level_rebuilt, Logger=Logger, filter_node=filter_node)
     if memory_inputs is not None:
         memory_inputs.clear()
+
+    if final_downsample is not None and \
+            _clean_levels_past_final(tile_set_node, max(float(final_downsample), finest_downsample)):
+        yield tile_set_node
 
     if crushlevels.rule_applies(filter_node) and \
             crushlevels.update_rule(tile_set_node, filter_node, tile_set_node.Levels):
