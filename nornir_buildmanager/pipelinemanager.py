@@ -688,8 +688,20 @@ class PipelineManager:
 
         existing.append(record)
 
-        with open(output_path, "w", encoding="utf-8") as output_file:
-            json.dump(existing, output_file, indent=2)
+        # Write a private temp file and rename it over the log: two runs on one volume that finish together must
+        # never open and truncate the same file (on CIFS that hung both writers in D state, RC2-v2 2026-12-03).
+        # A record can still be lost to the race; the log is diagnostic.
+        temp_path = f"{output_path}.{os.getpid()}.{time.time_ns()}.tmp"
+        try:
+            with open(temp_path, "w", encoding="utf-8") as output_file:
+                json.dump(existing, output_file, indent=2)
+            os.replace(temp_path, output_path)
+        except OSError as e:
+            PipelineManager.logger.warning("Could not write StageTimings.json at %s (%s)", output_path, e)
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
 
     def ExecuteChildPipelines(self, ArgSet, VolumeElem: XElementWrapper,
                               PipelineNode):

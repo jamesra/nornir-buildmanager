@@ -132,6 +132,37 @@ class TestStageTimings(unittest.TestCase):
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0]['pipeline'], 'TestPipeline')
 
+    def _manager(self, temp_dir: str) -> pm.PipelineManager:
+        """A manager with one timed stage, writing into ``temp_dir``."""
+        manager =pm.PipelineManager(pipelinesRoot=etree.Element('Root'), pipelineData=etree.Element('Pipeline'))
+        manager._VolumePath = temp_dir
+        manager._PipelineName = 'TestPipeline'
+        manager._StageTimer = nornir_shared.tasktimer.TaskTimer()
+        manager._StageTimer.Start('stage.one')
+        manager._StageTimer.End('stage.one', print_elapsed=False)
+        return manager
+
+    def test_write_stage_timings_replaces_file_and_leaves_no_temp(self):
+        """The log is written to a private temp file and renamed over StageTimings.json, never truncated in place."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self._manager(temp_dir)._WriteStageTimings()
+            self._manager(temp_dir)._WriteStageTimings()
+
+            self.assertEqual(os.listdir(temp_dir), ['StageTimings.json'])
+            with open(os.path.join(temp_dir, 'StageTimings.json'), 'r', encoding='utf-8') as input_file:
+                self.assertEqual(len(json.load(input_file)), 2)
+
+    def test_write_stage_timings_failed_rename_keeps_old_log(self):
+        """A failed write logs a warning, keeps the previous log intact and removes its temp file."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self._manager(temp_dir)._WriteStageTimings()
+            with mock.patch.object(pm.os, 'replace', side_effect=OSError('busy')):
+                self._manager(temp_dir)._WriteStageTimings()
+
+            self.assertEqual(os.listdir(temp_dir), ['StageTimings.json'])
+            with open(os.path.join(temp_dir, 'StageTimings.json'), 'r', encoding='utf-8') as input_file:
+                self.assertEqual(len(json.load(input_file)), 1)
+
     def test_stage_volume_label_for_mapping_node(self):
         """Mapping nodes lack FullPath; stage keys should use a descriptive label."""
         from nornir_buildmanager.volumemanager.mappingnode import MappingNode
