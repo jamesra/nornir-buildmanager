@@ -2933,6 +2933,48 @@ def _align_image_node_to_references(
     reference = _first_reference_image(downsample, reference_image_sets)
     if reference is None:
         return False
+    return _align_image_node_to_image(image_node, reference, logger)
+
+
+def _masked_image_sets(image_set_node: ImageSetNode) -> list[ImageSetNode]:
+    """ImageSets of the filters in this channel that name this ImageSet's filter as their mask.
+
+    Empty when the ImageSet's filter is not a mask (no sibling filter has ``MaskName`` equal to its name).
+    """
+    filter_node = image_set_node.FindParent('Filter')
+    channel_node = None if filter_node is None else filter_node.FindParent('Channel')
+    if filter_node is None or channel_node is None:
+        return []
+    mask_name = filter_node.attrib.get('Name')
+    return [f.Imageset for f in channel_node.findall('Filter')
+            if f is not filter_node and f.attrib.get('MaskName') == mask_name and f.find('ImageSet') is not None]
+
+
+def _masked_image(masked_image_sets: Sequence[ImageSetNode],
+                  mask_parent: ImageNode,
+                  parent_level: float,
+                  level: float) -> ImageNode | None:
+    """The image a derived mask level must match: the first masked image at ``level``.
+
+    Only an image set whose image at ``parent_level`` has the mask parent's shape counts: it was assembled
+    with the same geometry, so its ``level`` image is the one this mask level masks.
+    """
+    if not masked_image_sets:
+        return None
+    parent_hw = _pixel_shape(mask_parent.FullPath)
+    if parent_hw is None:
+        return None
+    for image_set in masked_image_sets:
+        parent = image_set.GetImage(parent_level)
+        image = image_set.GetImage(level)
+        if (parent is not None and image is not None and os.path.exists(image.FullPath)
+                and _pixel_shape(parent.FullPath) == parent_hw):
+            return image
+    return None
+
+
+def _align_image_node_to_image(image_node: ImageNode, reference: ImageNode, logger: logging.Logger) -> bool:
+    """Crop or pad ``image_node`` to the pixel shape of ``reference``; True when the file was rewritten."""
     target_hw = _pixel_shape(image_node.FullPath)
     reference_hw = _pixel_shape(reference.FullPath)
     if target_hw is None or reference_hw is None or target_hw == reference_hw:
@@ -3104,6 +3146,11 @@ def BuildImagePyramid(image_set_node: ImageSetNode,
     When ``reference_image_sets`` is provided (typically assembled Leveled, then
     Mask), each derived child is cropped or padded to that assembled shape so
     integer Shrink rounding cannot drift one pixel from assemble.
+
+    A mask ImageSet (one another filter names as its ``MaskName``) is held to the
+    image it masks: a derived mask level whose shape differs from that filter's
+    image at the same level is rebuilt from its parent, then cropped or padded to
+    that shape (RC3-v2 1482, 2026-12: Mask 016 7201 rows, Quantized 016 7200).
     """
 
     Logger = kwargs.get('Logger', None)
@@ -3122,6 +3169,7 @@ def BuildImagePyramid(image_set_node: ImageSetNode,
     SaveImageSet = False
     shrunk_this_call: set[float] = set()
     filter_node = image_set_node.FindParent('Filter')
+    masked_image_sets = _masked_image_sets(image_set_node) if reference_image_sets is None else []
 
     for i in range(1, len(PyramidLevels)):
         SourceLevel = PyramidLevels[i - 1]
@@ -3153,6 +3201,12 @@ def BuildImagePyramid(image_set_node: ImageSetNode,
                 SourceImageNode.FullPath, TargetImageNode.FullPath, filter_node, float(thisLevel)):
             Logger.info('Rebuilding %s: quantized before the level rule', TargetImageNode.FullPath)
             buildLevel = True
+        masked_image = _masked_image(masked_image_sets, SourceImageNode, float(SourceLevel), float(thisLevel))
+        if not buildLevel and child_exists and masked_image is not None and not _images_same_pixel_shape(
+                TargetImageNode, masked_image):
+            Logger.info('Rebuilding %s: its shape differs from the image it masks, %s',
+                        TargetImageNode.FullPath, masked_image.FullPath)
+            buildLevel = True
 
         if buildLevel:
             scale = SourceLevel / thisLevel
@@ -3170,6 +3224,8 @@ def BuildImagePyramid(image_set_node: ImageSetNode,
 
             if _align_image_node_to_references(
                     TargetImageNode, float(thisLevel), reference_image_sets, Logger):
+                SaveImageSet = True
+            if masked_image is not None and _align_image_node_to_image(TargetImageNode, masked_image, Logger):
                 SaveImageSet = True
 
             parent_live = _refresh_parent_filesize_checksum(SourceImageNode)
