@@ -200,6 +200,13 @@ class HistogramFilterTest2(ImportOnlySetup):
 
 class BuildTilePyramidTest(PrepareSetup):
 
+    def setUp(self):
+        # AdjustContrast building Leveled tile pyramids is the legacy chain: Raw8 tiles, Prune and Histogram on Raw8.
+        # A crushed import (the default since 7c12735) writes Quantized, and its build makes Leveled from the
+        # assembled images (AdjustAssembledContrast), so Leveled has no tile pyramid to rebuild.
+        self.IDocImportExtraArgs = ['-NoCrush']
+        super().setUp()
+
     @property
     def VolumePath(self):
         return "RC2_4Square"

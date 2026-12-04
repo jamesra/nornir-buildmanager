@@ -484,7 +484,7 @@ class TestIDocSingleSectionImport(IDocTest):
         # self.assertFalse(self.RawFilterObj.Imageset.IsContrastMismatched(TargetMinIntensity, TargetMaxIntensity, TargetGamma))
 
     def test_crushed_import_ignores_contrast_overrides(self):
-        """The default import crushes tiles; a contrast override changes the code-unit hints, never the tiles."""
+        """The default import crushes tiles; a contrast override changes neither the tiles nor CrushCodeSpan."""
         self.RunImport()
         self.LoadMetaData()
 
@@ -499,6 +499,8 @@ class TestIDocSingleSectionImport(IDocTest):
         for tile in tiles:
             self.assertLess(os.path.getsize(tile), 8 * 1024 * 1024)  # raw 4080x4080 uint16 is 33 MB
         tile_mtimes = {tile: os.path.getmtime(tile) for tile in tiles}
+        histogram_span = FilterObj.CrushCodeSpan
+        self.assertIsNotNone(histogram_span, "A crushed import records CrushCodeSpan from its code histogram")
 
         TargetMinIntensity = 1500
         TargetMaxIntensity = 6000
@@ -510,12 +512,13 @@ class TestIDocSingleSectionImport(IDocTest):
         self.LoadMetaData()
         FilterObj = self._getRawDataFilterNode(self.SectionNumber)
         self.assertTrue(params.same_quantization(CrushParams.from_attributes(FilterObj.attrib)))
-        # Crushed filters carry no contrast (ClearCrushedFilterContrast, 2026-11-05); the override sets the Prune
-        # score span in codes instead.
+        # Crushed filters carry no contrast (ClearCrushedFilterContrast, 2026-11-05), and crushed imports do not read
+        # the contrast-overrides file at all (be271ac, 2026-11-18): CrushCodeSpan stays the code-histogram span.
         self.assertIsNone(FilterObj.MinIntensityCutoff)
         self.assertIsNone(FilterObj.MaxIntensityCutoff)
-        self.assertAlmostEqual(FilterObj.CrushCodeSpan, (TargetMaxIntensity - TargetMinIntensity) / params.step,
-                               delta=0.01)
+        self.assertEqual(FilterObj.CrushCodeSpan, histogram_span)
+        self.assertNotAlmostEqual(FilterObj.CrushCodeSpan, (TargetMaxIntensity - TargetMinIntensity) / params.step,
+                                  delta=0.01, msg="CrushCodeSpan came from the contrast override")
         self.assertEqual({tile: os.path.getmtime(tile) for tile in tiles}, tile_mtimes)
 
         # The TEMBuild chain: mosaic and assemble on the codes, then Leveled from the assembled images.
