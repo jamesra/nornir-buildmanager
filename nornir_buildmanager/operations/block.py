@@ -913,14 +913,19 @@ def prepare_filter_to_filter_brute_registration(
         prettyoutput.Log("Copy manual override stos file to output: " + os.path.basename(ManualStosFileFullPath))
         shutil.copy(ManualStosFileFullPath, stosNode.FullPath)
         # Relative image lines from Manual/ are wrong under the group root — rebase.
-        RebaseCopiedStosPaths(
-            stosNode.FullPath,
-            control_filter,
-            mapped_filter,
-            stos_group.Downsample,  # type: ignore[arg-type]
-            use_masks,
-            StosTransformNode=stosNode,
-        )
+        try:
+            RebaseCopiedStosPaths(
+                stosNode.FullPath,
+                control_filter,
+                mapped_filter,
+                stos_group.Downsample,  # type: ignore[arg-type]
+                use_masks,
+                StosTransformNode=stosNode,
+            )
+        except NornirUserException:
+            # A copy left in place would be kept as CURRENT on the next run.
+            os.remove(stosNode.FullPath)
+            raise
         manual_input_checksum = stosfile.StosFile.LoadChecksum(ManualStosFileFullPath)
 
         stosNode.InputTransformChecksum = manual_input_checksum
@@ -1852,6 +1857,91 @@ def RenameStosImageReferences(StosGroupNode: StosGroupNode, OldName: str, NewNam
                 Logger.info("Stos %s now names %s images", stos_path, NewName)
 
 
+# Slack, in group-image pixels, when comparing a .stos's image dims with the images it is installed on.
+# Downsampled sizes round, so one level's dims times the factor can miss the next level's by a pixel.
+_STOS_IMAGE_DIM_SLACK_PX = 2.0
+
+# A .stos whose dims are within this fraction of the group's images was drawn at the group's downsample (pyramid
+# levels differ by 2x). Real Manual files differ by up to ~1% because the section was re-assembled after the hand
+# fix was drawn (RC2-mirror and RPC1: 16 of 192 Manual files, 2026-12-03); they keep today's install as drawn.
+_STOS_SAME_LEVEL_FRACTION = 0.25
+
+
+def _stos_dims_match(stos_dims: list[tuple[float, float]], image_dims: list[tuple[float, float]],
+                     scalar: float) -> bool:
+    """True when every (width, height) in *stos_dims* times *scalar* is within the slack of *image_dims*."""
+    return all(abs(s * scalar - i) <= _STOS_IMAGE_DIM_SLACK_PX
+               for stos_wh, image_wh in zip(stos_dims, image_dims)
+               for s, i in zip(stos_wh, image_wh))
+
+
+def RescaleStosToGroupImages(StosFilePath: str, ControlImageFullPath: str, MappedImageFullPath: str,
+                             Downsample: float) -> bool:
+    """Rescale a copied ``.stos`` drawn at another downsample to the group's images.
+
+    A hand fix saved into a group's Manual folder may have been drawn on images of
+    another downsample (Quantized ds32 saved into StosBrute64/Manual). Its transform
+    and image dims are then in that downsample's pixels, and rewriting only the image
+    paths installs a mis-scaled pose. When the control and mapped dims differ from
+    the group's images by one integer-downsample factor (within
+    ``_STOS_IMAGE_DIM_SLACK_PX``), the file is rescaled with
+    :meth:`StosFile.ChangeTransformPixelSpacing`, the scaler ScaleStosGroup uses.
+    When the dims already match, the file is not touched. Dims within
+    ``_STOS_SAME_LEVEL_FRACTION`` of the images are the same level on re-assembled
+    images: the file is not touched and a warning names both sizes. Images missing
+    on disk skip the check.
+
+    :raises NornirUserException: the dims are another level's and no single downsample factor explains both.
+    :return: True if the file was rescaled.
+    """
+    if not (os.path.exists(ControlImageFullPath) and os.path.exists(MappedImageFullPath)):
+        return False
+
+    stos = stosfile.StosFile.Load(StosFilePath)
+    if stos.ControlImageDim is None or stos.MappedImageDim is None:
+        return False
+    stos_dims = [(float(stos.ControlImageDim[2]), float(stos.ControlImageDim[3])),
+                 (float(stos.MappedImageDim[2]), float(stos.MappedImageDim[3]))]
+    (control_h, control_w) = nornir_imageregistration.core.GetImageSize(ControlImageFullPath)
+    (mapped_h, mapped_w) = nornir_imageregistration.core.GetImageSize(MappedImageFullPath)
+    image_dims = [(float(control_w), float(control_h)), (float(mapped_w), float(mapped_h))]
+
+    if _stos_dims_match(stos_dims, image_dims, 1.0):
+        return False
+
+    logger = logging.getLogger(__name__ + '.RescaleStosToGroupImages')
+    dims_text = (f"image dims (control {stos_dims[0][0]:g}x{stos_dims[0][1]:g}, "
+                 f"mapped {stos_dims[1][0]:g}x{stos_dims[1][1]:g}) vs the ds{Downsample:g} images "
+                 f"(control {image_dims[0][0]:g}x{image_dims[0][1]:g}, "
+                 f"mapped {image_dims[1][0]:g}x{image_dims[1][1]:g})")
+    stos_total = sum(sum(wh) for wh in stos_dims)
+    image_total = sum(sum(wh) for wh in image_dims)
+    if stos_total <= 0 or abs(stos_total / image_total - 1.0) < _STOS_SAME_LEVEL_FRACTION:
+        logger.warning("%s: %s differ but are the same downsample; installed as drawn", StosFilePath, dims_text)
+        return False
+
+    # Downsample the .stos was drawn at, snapped to an integer level.
+    stos_downsample = round(Downsample * image_total / stos_total)
+    if stos_downsample < 1 or not _stos_dims_match(stos_dims, image_dims, stos_downsample / Downsample):
+        raise NornirUserException(
+            f"{StosFilePath}: {dims_text} differ by no single downsample factor. "
+            "Redraw the registration on this group's images.")
+
+    rescaled = stos.ChangeTransformPixelSpacing(
+        oldspacing=stos_downsample,
+        newspacing=int(Downsample),
+        ControlImageFullPath=ControlImageFullPath,
+        MappedImageFullPath=MappedImageFullPath,
+        ControlMaskFullPath=stos.ControlMaskFullPath,
+        MappedMaskFullPath=stos.MappedMaskFullPath)
+    rescaled.Save(StosFilePath)
+    logger.info(
+        "%s was drawn at ds%d (control %gx%g); rescaled to the group's ds%g images (control %gx%g)",
+        StosFilePath, stos_downsample, stos_dims[0][0], stos_dims[0][1], Downsample,
+        image_dims[0][0], image_dims[0][1])
+    return True
+
+
 def RebaseCopiedStosPaths(StosFilePath: str,
                           ControlFilter: FilterNode,
                           MappedFilter: FilterNode,
@@ -1863,13 +1953,20 @@ def RebaseCopiedStosPaths(StosFilePath: str,
     Relative image lines are valid only for the source directory. After a Manual
     → group-root (or reverse) ``shutil.copy``, rewrite absolute filter paths and
     ``Save`` so on-disk lines are relative to the destination ``.stos``.
+
+    A hand fix drawn at another downsample (Manual on ds32 images saved into a ds64
+    group) is first rescaled to the group's images; see
+    :func:`RescaleStosToGroupImages`.
     """
+    control_image = ControlFilter.GetImage(Downsample)
+    mapped_image = MappedFilter.GetImage(Downsample)
+    if control_image is not None and mapped_image is not None:
+        RescaleStosToGroupImages(StosFilePath, control_image.FullPath, mapped_image.FullPath, Downsample)
+
     if StosTransformNode is not None:
         FixStosFilePaths(
             ControlFilter, MappedFilter, StosTransformNode, Downsample, StosFilePath=StosFilePath)
     else:
-        control_image = ControlFilter.GetImage(Downsample)
-        mapped_image = MappedFilter.GetImage(Downsample)
         if control_image is None or mapped_image is None:
             prettyoutput.LogErr(
                 f"Cannot rebase STOS paths; missing images for {StosFilePath}")
@@ -3274,14 +3371,19 @@ def _run_refine_or_manual_copy(
         prettyoutput.Log(
             "Copy manual override stos file to output: " + os.path.basename(ManualStosFileFullPath))
         shutil.copy(ManualStosFileFullPath, context.output_stos_path)
-        RebaseCopiedStosPaths(
-            context.output_stos_path,
-            context.control_filter,
-            context.mapped_filter,
-            context.downsample,
-            context.use_masks,
-            StosTransformNode=stos_node,
-        )
+        try:
+            RebaseCopiedStosPaths(
+                context.output_stos_path,
+                context.control_filter,
+                context.mapped_filter,
+                context.downsample,
+                context.use_masks,
+                StosTransformNode=stos_node,
+            )
+        except NornirUserException:
+            # A copy left in place would be installed as this pair's output.
+            os.remove(context.output_stos_path)
+            raise
         # Record Manual's checksum as the input identity (same as StosBrute), so a
         # later scan compares ITC to Manual rather than to a prior Automatic/Grid.
         try:
