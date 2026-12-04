@@ -124,48 +124,52 @@ class TestSaveXml(unittest.TestCase):
         self.assertFalse(os.path.exists(xml_path + '.tmp'))
 
     def test_backup_failure_does_not_block_write(self) -> None:
-        """CIFS-style backup rename failure still writes new metadata."""
+        """A backup that can be neither linked nor copied still writes the new metadata."""
         xml_path = os.path.join(self._temp_dir, 'VolumeData.xml')
         with open(xml_path, 'wb') as handle:
             handle.write(b'<Volume Name="old"/>')
 
-        original_replace = os.replace
-        replace_calls = {'count': 0}
-
-        def fake_replace(src: str, dst: str) -> None:
-            replace_calls['count'] += 1
-            if replace_calls['count'] == 1:
-                raise FileNotFoundError('stale CIFS stat')
-            return original_replace(src, dst)
-
-        with mock.patch.object(container_storage.os, 'replace', side_effect=fake_replace):
+        with (mock.patch.object(container_storage.os, 'link', side_effect=OSError(errno.EPERM, 'no links')),
+              mock.patch.object(container_storage.shutil, 'copyfile', side_effect=PermissionError('in use'))):
             self._storage.save_container(self._temp_dir, self._element)
 
-        self.assertEqual(replace_calls['count'], 2)
         with open(xml_path, 'rb') as handle:
             saved = handle.read()
         self.assertIn(b'Name="test"', saved)
         self.assertNotIn(b'Name="old"', saved)
         self.assertFalse(os.path.exists(os.path.join(self._temp_dir, 'VolumeData.xml.backup.xml')))
 
-    def test_backup_oserror_does_not_block_write(self) -> None:
-        """Any other OSError while moving the old file aside still writes the new metadata."""
+    def test_backup_copies_where_links_are_unsupported(self) -> None:
+        """A share that refuses hard links gets a copied backup; the new metadata is written either way."""
+        xml_path = os.path.join(self._temp_dir, 'VolumeData.xml')
+        with open(xml_path, 'wb') as handle:
+            handle.write(b'<Volume Name="old"/>')
+
+        with mock.patch.object(container_storage.os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'no links')):
+            self._storage.save_container(self._temp_dir, self._element)
+
+        with open(xml_path, 'rb') as handle:
+            self.assertEqual(handle.read(), b'<Volume Name="test" />')
+        with open(os.path.join(self._temp_dir, 'VolumeData.xml.backup.xml'), 'rb') as handle:
+            self.assertEqual(handle.read(), b'<Volume Name="old"/>')
+
+    def test_file_is_never_missing_during_save(self) -> None:
+        """The old file stays in place until the replace: a concurrent reader never finds it missing."""
         xml_path = os.path.join(self._temp_dir, 'VolumeData.xml')
         with open(xml_path, 'wb') as handle:
             handle.write(b'<Volume Name="old"/>')
 
         original_replace = os.replace
+        seen: list[bool] = []
 
-        def fake_replace(src: str, dst: str) -> None:
-            if dst.endswith('.backup.xml'):
-                raise OSError(errno.EBUSY, 'busy')
-            return original_replace(src, dst)
+        def checking_replace(src: str, dst: str) -> None:
+            seen.append(os.path.exists(xml_path))
+            original_replace(src, dst)
 
-        with mock.patch.object(container_storage.os, 'replace', side_effect=fake_replace):
+        with mock.patch.object(container_storage.os, 'replace', side_effect=checking_replace):
             self._storage.save_container(self._temp_dir, self._element)
 
-        with open(xml_path, 'rb') as handle:
-            self.assertEqual(handle.read(), b'<Volume Name="test" />')
+        self.assertEqual(seen, [True])
 
     def test_replace_retries_after_directory_vanishes(self) -> None:
         """A FileNotFoundError on the final replace recreates the directory, rewrites the temp file, and retries."""

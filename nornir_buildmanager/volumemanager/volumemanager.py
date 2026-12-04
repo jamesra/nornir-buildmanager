@@ -5,6 +5,7 @@ import os
 from xml.etree import ElementTree as ElementTree
 
 import nornir_buildmanager.volumemanager
+from nornir_buildmanager.volumemanager import container_storage
 from nornir_shared import prettyoutput as prettyoutput
 import nornir_shared.checksum
 
@@ -39,6 +40,7 @@ class VolumeManager:
                 VolumeRoot.Save()
 
         SaveNewVolume = False
+        disk_signature = None
         if not os.path.exists(Filename):
             if Create:
                 os.makedirs(VolumePath, exist_ok=True)
@@ -56,6 +58,7 @@ class VolumeManager:
             # else:
 
             VolumeRoot = nornir_buildmanager.volumemanager.XContainerElementWrapper.storage.load_container(VolumePath)
+            disk_signature = container_storage.take_loaded_signature(VolumePath)
             # VolumeData = Volumes.CreateFromDOM(XMLTree)
             # __LoadedVolumeXMLDict__[Filename] = XMLTree
 
@@ -63,6 +66,7 @@ class VolumeManager:
 
         VolumeRoot.attrib['Path'] = VolumePath
         VolumeRoot = nornir_buildmanager.volumemanager.VolumeNode.wrap(VolumeRoot)
+        VolumeRoot._disk_signature = disk_signature
         nornir_buildmanager.volumemanager.SetElementParent(VolumeRoot, None)  # type: ignore[arg-type]
 
         if SaveNewVolume:

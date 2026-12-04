@@ -11,6 +11,7 @@ from __future__ import annotations
 import errno
 import io
 import os
+import shutil
 import threading
 import time
 from typing import Protocol
@@ -22,6 +23,27 @@ from nornir_shared.files import ensure_directory
 from nornir_buildmanager.metadata import shadow_write, sqlite_read
 
 VOLUME_DATA_FILENAME = 'VolumeData.xml'
+
+ContainerSignature = tuple[int, int, int]
+"""``(size, mtime_ns, inode)`` of a container file. Another writer's save replaces the file, so the inode changes
+even when the size matches and both writes fall inside one timestamp tick."""
+
+# Signature of the file XmlContainerStorage.load_container last read on this thread, handed to the caller through
+# take_loaded_signature. A thread-local keeps load_container's return type, which storages in tests override.
+_loaded_signature = threading.local()
+
+
+def _signature(stat: os.stat_result) -> ContainerSignature:
+    return stat.st_size, stat.st_mtime_ns, stat.st_ino
+
+
+def take_loaded_signature(container_dir: str) -> ContainerSignature | None:
+    """The signature of the file the last ``load_container(container_dir)`` on this thread read; None otherwise."""
+    pending = getattr(_loaded_signature, 'pending', None)
+    _loaded_signature.pending = None
+    if pending is None or pending[0] != container_dir:
+        return None
+    return pending[1]
 
 # Container directories this process has already passed through ensure_directory. On CIFS that
 # call lists every ancestor directory and writes a probe file, and per-pair stages save the same
@@ -50,8 +72,13 @@ class ContainerStorage(Protocol):
         """Return the root element stored for *container_dir*."""
         ...
 
-    def save_container(self, container_dir: str, element: ElementTree.Element) -> None:
-        """Replace the meta-data stored for *container_dir* with *element*."""
+    def save_container(self, container_dir: str, element: ElementTree.Element) -> ContainerSignature | None:
+        """Replace the meta-data stored for *container_dir* with *element*; return the new file's signature."""
+        ...
+
+    def read_links_if_changed(self, container_dir: str, known: ContainerSignature
+                              ) -> tuple[ContainerSignature | None, list[ElementTree.Element] | None]:
+        """The stored file's signature, and its ``*_Link`` children when the signature is not *known*."""
         ...
 
 
@@ -84,19 +111,45 @@ class XmlContainerStorage:
             stat = os.fstat(hFile.fileno())
             RawXML = hFile.read()
         element = ElementTree.fromstring(RawXML)
+        _loaded_signature.pending = (container_dir, _signature(stat))
         if self.filename == VOLUME_DATA_FILENAME:
             shadow_write.after_container_loaded(container_dir, RawXML, (stat.st_size, stat.st_mtime_ns))
             return sqlite_read.load_container_element(container_dir, element)
         return element
 
-    def save_container(self, container_dir: str, element: ElementTree.Element) -> None:
+    def read_links_if_changed(self, container_dir: str, known: ContainerSignature
+                              ) -> tuple[ContainerSignature | None, list[ElementTree.Element] | None]:
+        """The stored file's signature, and its ``*_Link`` children when the signature is not *known*.
+
+        Returns ``(None, None)`` when the file cannot be read or parsed, and ``(signature, None)`` when it is
+        unchanged. The signature comes from the open handle, the same way :meth:`load_container` takes it.
+        """
+        try:
+            with open(os.path.join(container_dir, self.filename), 'rb') as hFile:
+                signature = _signature(os.fstat(hFile.fileno()))
+                if signature == known:
+                    return signature, None
+                RawXML = hFile.read()
+            root = ElementTree.fromstring(RawXML)
+        except (OSError, ElementTree.ParseError) as e:
+            prettyoutput.LogErr(f"Could not re-read {self.filename} under {container_dir} before saving: {e}")
+            return None, None
+        return signature, [child for child in root if child.tag.endswith('_Link')]
+
+    def save_container(self, container_dir: str, element: ElementTree.Element) -> ContainerSignature | None:
         """Indent *element* in place and atomically replace ``<container_dir>/<filename>``.
 
-        A non-empty existing file is moved to ``<filename>.backup.xml`` first. Writes and
-        replaces retry on the transient errors seen on CIFS/NFS shares. After a successful
+        The bytes go to a private temp file beside the target, then ``os.replace`` swaps it in, so
+        the file is never missing or partial for a reader or another writer. A non-empty existing
+        file is hard-linked (or copied) to ``<filename>.backup.xml`` first. Writes and replaces
+        retry on the transient errors seen on CIFS/NFS shares. After a successful
         ``VolumeData.xml`` replace, :func:`shadow_write.after_container_saved` mirrors the
         container into SQLite unless ``NORNIR_VOLUME_METADATA_SHADOW_SQLITE`` is off (it is on by
         default); it never raises.
+
+        Returns the new file's signature (taken from the temp file just before the replace, so
+        another writer's later replace cannot be mistaken for this one), or None when it could not
+        be read.
         """
         try:
             ElementTree.indent(element, space='  ')
@@ -109,7 +162,8 @@ class XmlContainerStorage:
         BackupXMLFilename = f"{os.path.basename(self.filename)}.backup.xml"
         BackupXMLFullPath = os.path.join(container_dir, BackupXMLFilename)
         XMLFilename = os.path.join(container_dir, self.filename)
-        TmpFilename = XMLFilename + ".tmp"
+        # Private to this writer: two processes saving one container must not share (and truncate) one temp file.
+        TmpFilename = f"{XMLFilename}.{os.getpid()}.{time.time_ns()}.tmp"
 
         # Serialized once: the same bytes go to the file and to the SQLite shadow, which parses
         # them instead of reading the file back over the share.
@@ -166,9 +220,9 @@ class XmlContainerStorage:
                 f"Unable to write {TmpFilename} after retries; last error: {last_open_error}"
             ) from last_open_error
 
-        # If the current VolumeData.xml has data, then create a backup copy
-        # This should prevent us removing valid backups if the current VolumeData.xml
-        # has zero bytes
+        # If the current VolumeData.xml has data, then keep a backup copy of it. The backup is a hard link (or a
+        # copy), not a rename: renaming the file away left no VolumeData.xml until the replace below, and a
+        # concurrent run loading it then dropped its link as missing (RC2-v2, 2026-12-03).
         try:
             statinfo = os.stat(XMLFilename)
             if statinfo.st_size > 0:
@@ -183,35 +237,7 @@ class XmlContainerStorage:
                     prettyoutput.LogErr(f"Permission error removing backup of {XMLFilename} before write")
                     raise
 
-                # Move the current file to the backup location, write the new data
-                backup_ok = False
-                backup_blocked = False
-                for backup_attempt in range(8):
-                    try:
-                        os.replace(XMLFilename, BackupXMLFullPath)
-                        backup_ok = True
-                        break
-                    except FileNotFoundError as e:
-                        prettyoutput.LogErr(
-                            f"Could not backup {XMLFilename} to {BackupXMLFullPath} ({e}); continuing without backup")
-                        break
-                    except PermissionError:
-                        backup_blocked = True
-                        prettyoutput.Log(
-                            f"XML backup retry {backup_attempt + 1}/8, file in use: {XMLFilename}")
-                        time.sleep(min(8.0, 0.5 * (2 ** backup_attempt)))
-                    except OSError as e:
-                        if e.errno == errno.EMFILE:
-                            prettyoutput.LogErr(
-                                f"Too many open files backing up {XMLFilename}; continuing without backup. "
-                                "Raise ulimit -n or reduce tile I/O concurrency.")
-                        else:
-                            prettyoutput.LogErr(
-                                f"Could not backup {XMLFilename} to {BackupXMLFullPath} ({e}); continuing without backup")
-                        break
-                if not backup_ok and backup_blocked:
-                    prettyoutput.LogErr(
-                        f"Permission error backing up {XMLFilename} before write; continuing without backup")
+                self._backup_existing_file(XMLFilename, BackupXMLFullPath)
 
             else:
                 # This is a rare issue where I'd write a file but have zero bytes on disk.
@@ -221,6 +247,7 @@ class XmlContainerStorage:
             pass
 
         for attempt in range(8):
+            written_signature = _stat_signature(TmpFilename)
             try:
                 os.replace(TmpFilename, XMLFilename)
             except FileNotFoundError as e:
@@ -237,6 +264,7 @@ class XmlContainerStorage:
                     f"XML replace retry {attempt + 1}/8, file in use: {XMLFilename}")
                 time.sleep(min(8.0, 0.5 * (2 ** attempt)))
             except OSError as e:
+                _remove_quietly(TmpFilename)
                 if e.errno == errno.EMFILE:
                     raise OSError(
                         errno.EMFILE,
@@ -246,13 +274,56 @@ class XmlContainerStorage:
                 raise
             else:
                 if self.filename == VOLUME_DATA_FILENAME:
-                    shadow_write.after_container_saved(
-                        container_dir, payload, shadow_write.file_signature(XMLFilename))
-                return
+                    # The temp file's signature, which the replace keeps: a stat of XMLFilename now could
+                    # already see another writer's file and record it against these bytes.
+                    shadow_signature = (written_signature[:2] if written_signature is not None
+                                        else shadow_write.file_signature(XMLFilename))
+                    shadow_write.after_container_saved(container_dir, payload, shadow_signature)
+                return written_signature
 
+        _remove_quietly(TmpFilename)
         if last_open_error is not None:
             raise last_open_error
         raise FileNotFoundError(f"Unable to write {XMLFilename} after retries")
+
+    @staticmethod
+    def _backup_existing_file(XMLFilename: str, BackupXMLFullPath: str) -> None:
+        """Hard-link *XMLFilename* to *BackupXMLFullPath*, or copy it where links are not supported."""
+        try:
+            os.link(XMLFilename, BackupXMLFullPath)
+            return
+        except FileNotFoundError:
+            # Another writer replaced the file between the stat and the link; its own save keeps a backup.
+            return
+        except OSError as e:
+            if e.errno == errno.EMFILE:
+                prettyoutput.LogErr(
+                    f"Too many open files backing up {XMLFilename}; continuing without backup. "
+                    "Raise ulimit -n or reduce tile I/O concurrency.")
+                return
+            if isinstance(e, FileExistsError):
+                # Another writer made the backup between our remove and link.
+                return
+        try:
+            shutil.copyfile(XMLFilename, BackupXMLFullPath)
+        except OSError as e:
+            prettyoutput.LogErr(
+                f"Could not backup {XMLFilename} to {BackupXMLFullPath} ({e}); continuing without backup")
+
+
+def _stat_signature(path: str) -> ContainerSignature | None:
+    """:data:`ContainerSignature` of *path*, or None when it cannot be stat'ed."""
+    try:
+        return _signature(os.stat(path))
+    except OSError:
+        return None
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 XML_CONTAINER_STORAGE = XmlContainerStorage()

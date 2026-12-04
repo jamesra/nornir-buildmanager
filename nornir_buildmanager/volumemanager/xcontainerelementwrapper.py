@@ -11,7 +11,9 @@ from nornir_buildmanager.metadata import shadow_write
 from nornir_buildmanager.volumemanager.container_storage import (
     VOLUME_DATA_FILENAME,
     XML_CONTAINER_STORAGE,
+    ContainerSignature,
     ContainerStorage,
+    take_loaded_signature,
 )
 from nornir_buildmanager.volumemanager.exceptions import DuplicateElementError, MissingElementError
 from nornir_buildmanager.volumemanager.validation import ValidateAttributesAreStrings
@@ -31,6 +33,15 @@ def _log_removed_link(path: str, e: IOError) -> None:
         prettyoutput.LogErr(f"Removing link node after IOError loading linked XML file: {path}\n{e}")
 
 
+def _link_key(child: ElementTree.Element) -> tuple[str, str] | None:
+    """``(link tag, Path)`` a child is written as in its parent's VolumeData.xml, or None when it is not a link."""
+    if child.tag.endswith('_Link'):
+        return child.tag, child.attrib.get('Path', '')
+    if isinstance(child, XContainerElementWrapper) and child.SaveAsLinkedElement:
+        return f'{child.tag}_Link', child.attrib.get('Path', '')
+    return None
+
+
 def _save_link_element(tag: str, attrib: dict) -> ElementTree.Element:
     """Build a transient link without wrapper bookkeeping when attributes are valid."""
     if all(isinstance(key, str) and isinstance(value, str) for key, value in attrib.items()):
@@ -42,6 +53,13 @@ class XContainerElementWrapper(XResourceElementWrapper):
     """XML meta-data for a container whose sub-elements are contained within a directory on the file system.  The directories container will always be the same, such as TilePyramid"""
 
     storage: ClassVar[ContainerStorage] = XML_CONTAINER_STORAGE
+
+    # Signature of this container's VolumeData.xml when this process last loaded or saved it; None for a container
+    # this process has not read or written. A different signature at save time means another process saved it.
+    _disk_signature: ContainerSignature | None = None
+
+    # Links this process removed (cleaned, replaced or deleted): merging another process's links never restores them.
+    _removed_link_keys: frozenset[tuple[str, str]] = frozenset()
 
     @property
     def SaveAsLinkedElement(self) -> bool:
@@ -173,8 +191,11 @@ class XContainerElementWrapper(XResourceElementWrapper):
         """Loads an xml file containing a subset of our meta-data referred to by a LINK element.  Wraps the loaded XML in the correct meta-data class"""
 
         XMLElement = XContainerElementWrapper.storage.load_container(fullpath)
+        signature = take_loaded_signature(fullpath)
         (wrapped, NewElement) = WrapElement(XMLElement)
         # SubContainer = XContainerElementWrapper.wrap(XMLElement)
+        if isinstance(NewElement, XContainerElementWrapper):
+            NewElement._disk_signature = signature
 
         return wrapped, NewElement
 
@@ -182,8 +203,11 @@ class XContainerElementWrapper(XResourceElementWrapper):
         """Loads an xml file containing a subset of our meta-data referred to by a LINK element.  Wraps the loaded XML in the correct meta-data class"""
 
         XMLElement = XContainerElementWrapper.storage.load_container(fullpath)
+        signature = take_loaded_signature(fullpath)
         (wrapped, NewElement) = WrapElement(XMLElement)
         # SubContainer = XContainerElementWrapper.wrap(XMLElement)
+        if isinstance(NewElement, XContainerElementWrapper):
+            NewElement._disk_signature = signature
 
         if wrapped:
             SetElementParent(NewElement, self)
@@ -341,6 +365,48 @@ class XContainerElementWrapper(XResourceElementWrapper):
         # else:
         # self.attrib['Path'] = Path
 
+    def remove(self, Child):
+        """Remove *Child*; a removed link is remembered so a merge before saving does not bring it back."""
+        key = _link_key(Child)
+        super().remove(Child)
+        if key is not None:
+            self._removed_link_keys = self._removed_link_keys | {key}
+
+    def _merge_links_saved_elsewhere(self, children: list[ElementTree.Element]) -> bool:
+        """Add the ``*_Link`` children another process saved to this container's VolumeData.xml since we read it.
+
+        Two runs on one volume (e.g. ImportIDoc lanes) each load a block, add their own sections and save the
+        whole file, so the later save dropped the other's new Section_Links (RC2-v2, 2026-12-03). When the file's
+        signature differs from the one this process last loaded or wrote, its link children that are neither in
+        memory nor removed by this process are added to this container. Only links are merged; other children
+        and attributes stay last-writer-wins. Returns True when a link was added.
+        """
+        known = self._disk_signature
+        if known is None:
+            return False
+
+        signature, disk_links = XContainerElementWrapper.storage.read_links_if_changed(self.FullPath, known)
+        if disk_links is None:
+            return False
+
+        present = {key for key in map(_link_key, children) if key is not None}
+        added = False
+        for link in disk_links:
+            key = (link.tag, link.attrib.get('Path', ''))
+            if key in present or key in self._removed_link_keys:
+                continue
+            # A raw stub, as links are held before they are loaded; Element.append skips the Parent bookkeeping.
+            ElementTree.Element.append(self, ElementTree.Element(link.tag, attrib=dict(link.attrib)))
+            present.add(key)
+            added = True
+            self.logger.info(
+                f"Keeping {link.tag}[@Path='{key[1]}'] that another process saved under {self.FullPath}")
+
+        if added:
+            self.ChildrenChanged = True
+        self._disk_signature = signature
+        return added
+
     @staticmethod
     def RaiseOnDuplicateLink(child: XElementWrapper, SaveElement: ElementTree.Element):
         link_tag = f'{child.tag}_Link'
@@ -489,6 +555,9 @@ class XContainerElementWrapper(XResourceElementWrapper):
                         f'(no dirty flags on this container; nested linked containers may still have written)')
                     return
 
+            if self.SaveAsLinkedElement and self._merge_links_saved_elsewhere(children_snapshot):
+                AnyChangesFound = True
+
             if self.ChildrenChanged:
                 self.sort(recurse=False)
                 children_snapshot = list(self)
@@ -568,7 +637,7 @@ class XContainerElementWrapper(XResourceElementWrapper):
                 msg = f'Writing {xmlfilename} under {self.FullPath}'
                 self.logger.info(msg)
                 prettyoutput.Log(msg)
-                XContainerElementWrapper.storage.save_container(self.FullPath, SaveElement)
+                self._disk_signature = XContainerElementWrapper.storage.save_container(self.FullPath, SaveElement)
                 self.ResetElementChangeFlags()
             elif not AnyChangesFound and self.SaveAsLinkedElement:
                 # Clean linked containers are a routine no-op; keep out of info/prettyoutput spam.
