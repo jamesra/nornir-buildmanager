@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 import time
@@ -282,6 +283,74 @@ class TestCrushTiles(unittest.TestCase):
             self.assertEqual(pool.outstanding, 0)
             self.assertLessEqual(pool.max_outstanding, 8)
             self.assertTrue(all(os.path.exists(t) for t in mapping.values()))
+
+
+def _failing_save(failures: int, errno_value: int) -> tuple[mock.Mock, list[int]]:
+    """A ``save_crushed_png`` stand-in that writes a partial file and raises *errno_value* *failures* times."""
+    real_save = noise_crush.save_crushed_png
+    calls: list[int] = []
+
+    def save(path: str, *args: Any, **kwargs: Any) -> None:
+        calls.append(1)
+        if len(calls) <= failures:
+            with open(path, 'wb') as f:
+                f.write(b'partial')
+            raise OSError(errno_value, os.strerror(errno_value), path)
+        real_save(path, *args, **kwargs)
+
+    return mock.Mock(side_effect=save), calls
+
+
+class TestCrushTileWriteRetry(unittest.TestCase):
+    """CrushTileToFileWithRetry: transient share errors on the tile write are retried, whole; others are not."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.source = os.path.join(self._tmp.name, '000.tif')
+        rng = np.random.default_rng(3)
+        Image.fromarray(rng.integers(0, 20000, (32, 24), dtype=np.uint16)).save(self.source)
+        self.expected = os.path.join(self._tmp.name, 'expected.png')
+        noise_crush.crush_tile_to_file(self.source, self.expected, PARAMS, True)
+        self.target = os.path.join(self._tmp.name, 'out', '000.png')
+        patcher = mock.patch.object(shared, 'CRUSH_WRITE_RETRY_DELAYS_S', (0.0, 0.0))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _read(self, path: str) -> bytes:
+        with open(path, 'rb') as f:
+            return f.read()
+
+    def test_one_efault_is_retried_and_the_tile_is_identical(self) -> None:
+        save, calls = _failing_save(1, errno.EFAULT)
+        with mock.patch.object(noise_crush, 'save_crushed_png', save), \
+                self.assertLogs('nornir_buildmanager.importers.shared.CrushTiles', 'WARNING') as logs:
+            stats = shared.CrushTileToFileWithRetry(self.source, self.target, PARAMS, True)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(self.target, logs.output[0])
+        self.assertIn('EFAULT', logs.output[0])
+        self.assertEqual(self._read(self.target), self._read(self.expected))
+        self.assertEqual(int(stats.code_histogram.sum()), 32 * 24)
+
+    def test_persistent_efault_raises_after_the_last_attempt(self) -> None:
+        save, calls = _failing_save(10, errno.EFAULT)
+        with mock.patch.object(noise_crush, 'save_crushed_png', save), \
+                self.assertLogs('nornir_buildmanager.importers.shared.CrushTiles', 'WARNING') as logs, \
+                self.assertRaises(OSError) as raised:
+            shared.CrushTileToFileWithRetry(self.source, self.target, PARAMS, True)
+        self.assertEqual(raised.exception.errno, errno.EFAULT)
+        self.assertEqual(len(calls), len(shared.CRUSH_WRITE_RETRY_DELAYS_S) + 1)
+        self.assertEqual(len(logs.records), len(shared.CRUSH_WRITE_RETRY_DELAYS_S))
+
+    def test_non_transient_errno_raises_at_once(self) -> None:
+        save, calls = _failing_save(10, errno.ENOSPC)
+        with mock.patch.object(noise_crush, 'save_crushed_png', save), \
+                self.assertNoLogs('nornir_buildmanager.importers.shared.CrushTiles', 'WARNING'), \
+                self.assertRaises(OSError) as raised:
+            shared.CrushTileToFileWithRetry(self.source, self.target, PARAMS, True)
+        self.assertEqual(raised.exception.errno, errno.ENOSPC)
+        self.assertEqual(len(calls), 1)
 
 
 class TestMRCExportCrushed(unittest.TestCase):

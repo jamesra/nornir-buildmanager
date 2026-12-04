@@ -14,6 +14,7 @@ import shutil
 import sys
 import time
 import datetime
+import errno
 from collections.abc import Mapping
 from typing import Iterable, NamedTuple, Callable, Sequence, cast
 from xml.sax.saxutils import escape
@@ -1323,6 +1324,44 @@ def SolveImportTileGains(histogram_cache_path: str,
     return gains
 
 
+#: Errors a CIFS share returns for one write and not the next. RC2-v2 on storage2 (build2), 2026-12: EFAULT
+#: ("Bad address") from a CrushTiles worker failed ImportIDoc on sections 541 and 787 of about 790, and re-running each
+#: section imported it. EIO is included because a soft CIFS mount returns it for a dropped request (nornir_shared's
+#: copy_file retries it for the same reason); a real disk fault still fails after the last attempt. EINTR is
+#: retried by Python itself (PEP 475) and listed for a call that surfaces it anyway.
+CRUSH_WRITE_TRANSIENT_ERRNOS = frozenset({errno.EFAULT, errno.EAGAIN, errno.EINTR, errno.EIO})
+
+#: Seconds to wait before each retry of a crushed tile; one more attempt than delays.
+CRUSH_WRITE_RETRY_DELAYS_S = (0.5, 2.0)
+
+
+def CrushTileToFileWithRetry(source: str, target: str, params: CrushParams, flip: bool,
+                             *gain_args: float) -> noise_crush.CrushTileStats:
+    """Run ``noise_crush.crush_tile_to_file`` (the CrushTiles pool task), retrying transient share errors.
+
+    The tile write is Pillow's ``Image.save`` straight to *target* (``save_crushed_png``), with no temp file. Before a
+    retry the partial *target* is deleted, so each attempt writes the tile whole; with no error the bytes are those of
+    one ``crush_tile_to_file`` call. Other errors, and the last transient one, propagate.
+    """
+    attempts = len(CRUSH_WRITE_RETRY_DELAYS_S) + 1
+    for attempt in range(attempts):
+        try:
+            return noise_crush.crush_tile_to_file(source, target, params, flip, *gain_args)
+        except OSError as e:
+            if e.errno not in CRUSH_WRITE_TRANSIENT_ERRNOS or attempt == attempts - 1:
+                raise
+            delay = CRUSH_WRITE_RETRY_DELAYS_S[attempt]
+            logging.getLogger(__name__ + '.CrushTiles').warning(
+                f"Retrying crushed tile {target} in {delay} s after errno {e.errno} "
+                f"({errno.errorcode.get(e.errno or 0, '?')}): {e} (attempt {attempt + 1} of {attempts})")
+            try:
+                os.remove(target)
+            except FileNotFoundError:
+                pass
+            time.sleep(delay)
+    raise AssertionError('unreachable: the loop returns or raises')
+
+
 class CrushSectionStats(NamedTuple):
     """Code histogram and clip counts summed over the tiles one ``CrushTiles`` call converted."""
     code_histogram: NDArray
@@ -1383,7 +1422,7 @@ def CrushTiles(source_to_target: dict[str, str], params: CrushParams, flip: bool
         reporter.start()
         for (source, target) in source_to_target.items():
             gain_args = () if source_gains is None else source_gains.get(source, (1.0, 1.0))
-            task = pool.add_task(f"{source} -> {target}", noise_crush.crush_tile_to_file,
+            task = pool.add_task(f"{source} -> {target}", CrushTileToFileWithRetry,
                                  source, target, params, flip, *gain_args)
             pending.append((task, source))
             if len(pending) >= max_in_flight:
