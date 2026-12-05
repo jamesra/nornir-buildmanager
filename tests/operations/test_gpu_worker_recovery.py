@@ -350,14 +350,18 @@ def test_worker_reports_a_pool_cap_pair_at_once_without_waiting(cap_oom_pair: mo
 def test_exclusive_run_raises_the_cap_then_restores_it(cap_oom_pair: mock.Mock,
                                                        monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stos_brute_pairs, '_worker_pool_limit', 5 * 2 ** 30)
-    monkeypatch.setattr(stos_brute_pairs, '_exclusive_pool_limit', lambda: 20 * 2 ** 30)
-    limits: list[object] = []
-    monkeypatch.setattr(stos_brute_pairs, '_set_pool_limit', limits.append)
-    cap_oom_pair.side_effect = _result
+    calls: list[object] = []
+    monkeypatch.setattr(stos_brute_pairs.nornir_imageregistration, 'ReleaseCupyMemoryPools',
+                        lambda: calls.append('release'))
+    monkeypatch.setattr(stos_brute_pairs, '_exclusive_pool_limit',
+                        lambda: calls.append('read free memory') or 20 * 2 ** 30)
+    monkeypatch.setattr(stos_brute_pairs, '_set_pool_limit', calls.append)
+    cap_oom_pair.side_effect = lambda job: calls.append('run') or _result(job)
 
     result = stos_brute_pairs.run_stos_brute_pair_on_gpu_worker(_job('big'), exclusive=True)
     assert result.pair_name == 'big'
-    assert limits == [20 * 2 ** 30, 5 * 2 ** 30]
+    # The worker's own cache counts as free only once returned; it is returned again before the cap is restored.
+    assert calls == ['release', 'read free memory', 20 * 2 ** 30, 'run', 'release', 5 * 2 ** 30]
 
 
 def test_pair_over_even_the_whole_gpu_goes_to_numpy_without_waiting(cap_oom_pair: mock.Mock,

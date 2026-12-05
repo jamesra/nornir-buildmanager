@@ -83,6 +83,21 @@ class TestAssemblyPoolCap(unittest.TestCase):
         nornir_imageregistration.ReleaseCupyMemoryPools()
         self.assertEqual((self.pool.freed, self.pinned.freed), (1, 1))
 
+    def test_a_section_that_fails_to_assemble_still_returns_the_cache(self) -> None:
+        """AssembleTilesetNumpy returns the pool even when level 001 raises (#142 for stage pools)."""
+        filter_node = mock.Mock(attrib={}, Name='Leveled', BitsPerPixel=8)
+        pyramid_node = mock.Mock()
+        pyramid_node.FindParent.return_value = filter_node
+        tileset_node = mock.Mock()
+        tileset_node.GetChildByAttrib.return_value = None  # level 001 not built yet
+        filter_node.UpdateOrAddChildByAttrib.return_value = [True, tileset_node]
+        with mock.patch.object(tile, 'ensure_directory'), \
+                mock.patch.object(tile.nornir_pools, 'ReleaseStagePools'), \
+                mock.patch.object(tile, '_cap_cupy_pool_for_assembly', side_effect=RuntimeError('assembly failed')), \
+                self.assertRaisesRegex(RuntimeError, 'assembly failed'):
+            tile.AssembleTilesetNumpy({}, filter_node, pyramid_node, mock.Mock(), (256, 256), Logger=self.logger)
+        self.assertEqual((self.pool.freed, self.pinned.freed), (1, 1))
+
 
 if __name__ == '__main__':
     unittest.main()

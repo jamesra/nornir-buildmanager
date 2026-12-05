@@ -7,6 +7,7 @@ import dataclasses
 import os
 import threading
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -670,19 +671,60 @@ def test_gpu_oom_pair_is_retried_after_releasing_memory():
     set_lib.assert_not_called()
 
 
+def _run_recording_gpu_calls(outcomes: Sequence[object], numpy_fallback: bool = True) -> tuple[object, list[object]]:
+    """Run _run_pair_with_gpu_oom_fallback on scripted *outcomes*; return its result (or error) and the calls made.
+
+    Each GPU attempt records 'run', each pool release 'release', each wait 'wait', each backend switch the library.
+    """
+    calls: list[object] = []
+    remaining = list(outcomes)
+
+    def run(_job: object) -> object:
+        calls.append('run')
+        outcome = remaining.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    with mock.patch.object(stos_brute_pairs, 'run_stos_brute_pair', side_effect=run), \
+            mock.patch.object(nornir_imageregistration.mosaic_tileset, '_is_gpu_out_of_memory',
+                              side_effect=lambda e: isinstance(e, (MemoryError, RuntimeError))), \
+            mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'ReleaseCupyMemoryPools',
+                              side_effect=lambda: calls.append('release')), \
+            mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'SetActiveComputationLib',
+                              side_effect=lambda lib, **_: calls.append(lib)):
+        try:
+            result: object = stos_brute_pairs._run_pair_with_gpu_oom_fallback(
+                _oom_fallback_job(), sleep=lambda _s: calls.append('wait'), numpy_fallback=numpy_fallback)
+        except Exception as e:  # noqa: BLE001 - the caller asserts on the error
+            result = e
+    return result, calls
+
+
 def test_gpu_oom_pair_finishes_on_numpy_when_the_gpu_stays_full():
     done = mock.Mock(name='result')
     retries = len(stos_brute_pairs.GPU_WORKER_OOM_RETRY_WAITS_S)
-    calls: list[object] = [MemoryError('std::bad_alloc')] * (retries + 1) + [done]
-    libs: list[object] = []
-    with mock.patch.object(stos_brute_pairs, 'run_stos_brute_pair', side_effect=calls) as run, \
-            mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'ReleaseCupyMemoryPools'), \
-            mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'SetActiveComputationLib',
-                              side_effect=lambda lib, **_: libs.append(lib)):
-        assert stos_brute_pairs._run_pair_with_gpu_oom_fallback(_oom_fallback_job(), sleep=lambda _s: None) is done
-    assert run.call_count == retries + 2
+    result, calls = _run_recording_gpu_calls([MemoryError('std::bad_alloc')] * (retries + 1) + [done])
+    assert result is done
     lib = nornir_imageregistration.ComputationLib
-    assert libs == [lib.numpy, lib.cupy]  # NumPy for this pair, then back to CuPy for the next
+    # The last GPU attempt's cache goes back to the driver before NumPy; then back to CuPy for the next pair.
+    assert calls == ['run', 'release', 'wait'] * retries + ['run', 'release', lib.numpy, 'run', lib.cupy]
+
+
+def test_gpu_oom_pair_deferred_by_the_worker_leaves_its_cache_returned():
+    retries = len(stos_brute_pairs.GPU_WORKER_OOM_RETRY_WAITS_S)
+    error, calls = _run_recording_gpu_calls([MemoryError('std::bad_alloc')] * (retries + 1), numpy_fallback=False)
+    assert isinstance(error, stos_brute_pairs.GpuOutOfMemoryDeferredError)
+    assert calls == ['run', 'release', 'wait'] * retries + ['run', 'release']
+
+
+def test_pool_cap_pair_is_reported_at_once_with_its_cache_returned():
+    """RC3-v2 2026-11-22: waiting cannot help a pair over the pool's own cap."""
+    cap_oom = RuntimeError('Out of memory allocating 186,089,984 bytes (allocated so far: 4,813,854,720 bytes, '
+                           'limit set to: 4,993,204,224 bytes).')
+    error, calls = _run_recording_gpu_calls([cap_oom], numpy_fallback=False)
+    assert isinstance(error, stos_brute_pairs.GpuPoolCapExceededError)
+    assert calls == ['run', 'release']
 
 
 def test_a_non_memory_error_is_not_retried():
