@@ -387,14 +387,6 @@ class PruneObj:
 
         with open(MapImageToScoreFile, 'w') as outfile:
 
-            if len(list(self.MapImageToScore.keys())) == 0:
-                if os.path.exists(MapImageToScoreFile):
-                    os.remove(MapImageToScoreFile)
-
-                prettyoutput.Log("No prune scores present in PruneMap being saved: " + MapImageToScoreFile)
-                outfile.close()
-                return
-
             for f in sorted(self.MapImageToScore.keys()):
                 score = self.MapImageToScore[f]
 
@@ -427,18 +419,18 @@ class PruneObj:
 
     @staticmethod
     def CreateHistogram(MapImageToScore, HistogramXMLFile, MapImageToScoreFile=None):
-        if len(list(MapImageToScore.items())) == 0 and MapImageToScoreFile is not None:
+        if len(MapImageToScore) == 0 and MapImageToScoreFile is not None:
             #         prettyoutput.Log( "Reading scores, MapImageToScore Empty " + MapImageToScoreFile)
             prune_obj = PruneObj.ReadPruneMap(MapImageToScoreFile)
             if prune_obj is not None:
                 MapImageToScore = prune_obj.MapImageToScore
         #         prettyoutput.Log( "Read scores complete: " + str(self.MapImageToScore))
 
-        if len(list(MapImageToScore.items())) == 0:
+        if len(MapImageToScore) == 0:
             prettyoutput.Log("No prune scores to create histogram with")
             return
 
-        scores: list[float] = [pair[1] for pair in list(MapImageToScore.items())]
+        scores: list[float] = list(MapImageToScore.values())
         numScores = len(scores)
 
         # Figure out what type of histogram we should create
