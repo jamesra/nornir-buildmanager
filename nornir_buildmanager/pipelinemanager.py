@@ -1136,15 +1136,9 @@ class PipelineManager:
                         errorStr += traceback.format_exc()
                         errorStr = errorStr + '-' * 60 + '\n'
                         PipelineManager.logger.error(errorStr)
-                        publish_run_event(
-                            "stage_failed",
-                            module=str(PipelineModule),
-                            function=str(PipelineFunction),
-                            **tele)
                         raise PipelineError(VolumeElem=VolumeElem,
                                             PipelineNode=PipelineNode,
                                             message=errorStr) from e
-
 
                 else:
                     # In debug mode we do not want to catch any exceptions
@@ -1161,6 +1155,11 @@ class PipelineManager:
                     function=str(PipelineFunction),
                     **tele)
 
+            except Exception:
+                # One report for both paths (-debug included) and for generator stages failing in _SaveNodes.
+                # A bare raise keeps the exception and its traceback exactly as they were.
+                publish_run_event("stage_failed", module=str(PipelineModule), function=str(PipelineFunction), **tele)
+                raise
             finally:
                 if self._StageTimer is not None:
                     self._StageTimer.End(stage_key, print_elapsed=False)

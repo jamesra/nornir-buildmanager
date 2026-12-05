@@ -1,6 +1,10 @@
 """Tests for PipelineManager MQTT telemetry hooks."""
 
+import contextlib
+import io
+import traceback
 import unittest
+from collections.abc import Callable, Iterator
 from unittest import mock
 from xml.etree import ElementTree
 
@@ -288,6 +292,95 @@ class TestProcessPythonCallMqtt(unittest.TestCase):
         texts = [c.args[1] for c in curse.call_args_list]
         self.assertEqual(len(texts), 1)
         self.assertTrue(texts[0].endswith("AssembleTransform completed"))
+
+    def _run_stage(self, debug: bool, stage_func: Callable) -> tuple[BaseException | None, mock.Mock]:
+        """Run ProcessPythonCall on *stage_func*; return what it raised (or None) and the publish mock."""
+        manager, pipeline_node, volume, arg_set = self._make_python_call_fixture()
+        arg_set.Arguments["debug"] = debug
+        raised: BaseException | None = None
+        with (mock.patch("nornir_shared.reflection.get_module_class", return_value=stage_func),
+              mock.patch("nornir_buildmanager.pipelinemanager.publish_run_event") as publish,
+              mock.patch("nornir_buildmanager.pipelinemanager.prettyoutput.CurseString"),
+              mock.patch.object(pm.PipelineManager.logger, "error"),
+              contextlib.redirect_stdout(io.StringIO())):
+            try:
+                manager.ProcessPythonCall(arg_set, volume, pipeline_node)
+            except BaseException as e:  # noqa: BLE001 - the tests inspect whatever escapes, KeyboardInterrupt included
+                raised = e
+        return raised, publish
+
+    def test_stage_failed_published_once_with_and_without_debug(self) -> None:
+        """nornir-review#265: every TEM script runs with -debug, and the dashboard must still see the failed stage.
+
+        Generator stages fail inside _SaveNodes, after the call returned; that is a stage failure too.
+        """
+        for debug in (False, True):
+            for stage_func in (_raising_stage, _raising_generator_stage):
+                with self.subTest(debug=debug, stage=stage_func.__name__):
+                    raised, publish = self._run_stage(debug, stage_func)
+                    self.assertIsNotNone(raised)
+                    names = [c.args[0] for c in publish.call_args_list]
+                    self.assertEqual(names, ["stage_start", "stage_failed"])
+                    failed = publish.call_args_list[1].kwargs
+                    self.assertEqual(failed["module"], "nornir_buildmanager.operations.tile")
+                    self.assertEqual(failed["function"], "AssembleTransform")
+                    self.assertEqual(failed["section"], 7)
+
+    def test_stage_failure_raises_the_same_exceptions_as_before(self) -> None:
+        """Without -debug a failing call is wrapped in PipelineError; everything else escapes unwrapped."""
+        raised, _ = self._run_stage(False, _raising_stage)
+        self.assertIs(type(raised), pm.PipelineError)
+        assert raised is not None
+        self.assertIs(type(raised.__cause__), _StageBoom)
+
+        for debug, stage_func in ((False, _raising_generator_stage), (True, _raising_stage),
+                                  (True, _raising_generator_stage)):
+            with self.subTest(debug=debug, stage=stage_func.__name__):
+                raised, _ = self._run_stage(debug, stage_func)
+                self.assertIs(type(raised), _StageBoom)
+
+    def test_debug_keeps_the_original_traceback(self) -> None:
+        """Under -debug the debugger and console must see the stage's own traceback, with no added frames."""
+        raised, _ = self._run_stage(True, _raising_stage)
+        assert raised is not None
+        frames = traceback.extract_tb(raised.__traceback__)
+        self.assertEqual([f.name for f in frames], ["_run_stage", "ProcessPythonCall", "_raising_stage"])
+        self.assertEqual(frames[1].line, "NodesToSave = stageFunc(**kwargs)")
+
+    def test_keyboard_interrupt_is_not_a_stage_failure(self) -> None:
+        """Ctrl-C escapes unchanged on both paths and is not reported as a failed stage, as before."""
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                raised, publish = self._run_stage(debug, _interrupted_stage)
+                self.assertIs(type(raised), KeyboardInterrupt)
+                self.assertEqual([c.args[0] for c in publish.call_args_list], ["stage_start"])
+
+    def test_debug_success_publishes_no_failure(self) -> None:
+        raised, publish = self._run_stage(True, _succeeding_generator_stage)
+        self.assertIsNone(raised)
+        self.assertEqual([c.args[0] for c in publish.call_args_list], ["stage_start", "stage_end"])
+
+
+class _StageBoom(Exception):
+    """Exception type only the stub stages raise."""
+
+
+def _raising_stage(**_kwargs) -> None:
+    raise _StageBoom("stage failed")
+
+
+def _raising_generator_stage(**_kwargs) -> Iterator[None]:
+    """Fail on the first next(), the way a generator stage fails inside _SaveNodes."""
+    yield from ()
+    raise _StageBoom("generator stage failed")
+
+
+def _interrupted_stage(**_kwargs) -> None:
+    raise KeyboardInterrupt
+
+
+def _succeeding_generator_stage(**_kwargs) -> Iterator[None]:
+    yield None
 
 
 if __name__ == "__main__":
