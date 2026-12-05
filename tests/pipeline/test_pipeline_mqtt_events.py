@@ -339,6 +339,41 @@ class TestProcessPythonCallMqtt(unittest.TestCase):
                 raised, _ = self._run_stage(debug, stage_func)
                 self.assertIs(type(raised), _StageBoom)
 
+    def test_failing_mqtt_transport_cannot_mask_the_stage_exception(self) -> None:
+        """A broker error while publishing stage_failed must not replace the stage's own exception.
+
+        Patches the MQTT client below publish_run_event, so the real swallow in _publish_mqtt_message runs.
+        """
+        from nornir_shared import prettyoutput
+
+        client = mock.Mock()
+        client.publish.side_effect = ConnectionError("broker gone")
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                client.publish.reset_mock()
+                manager, pipeline_node, volume, arg_set = self._make_python_call_fixture()
+                arg_set.Arguments["debug"] = debug
+                raised: BaseException | None = None
+                with (mock.patch("nornir_shared.reflection.get_module_class", return_value=_raising_stage),
+                      mock.patch.object(prettyoutput, "MQTT_AVAILABLE", True),
+                      mock.patch.object(prettyoutput, "MQTT_ENABLE", True),
+                      mock.patch.object(prettyoutput, "_mqtt_initialized", True),
+                      mock.patch.object(prettyoutput, "_mqtt_client", client),
+                      mock.patch("nornir_buildmanager.pipelinemanager.prettyoutput.CurseString"),
+                      mock.patch.object(pm.PipelineManager.logger, "error"),
+                      contextlib.redirect_stdout(io.StringIO())):
+                    try:
+                        manager.ProcessPythonCall(arg_set, volume, pipeline_node)
+                    except BaseException as e:  # noqa: BLE001
+                        raised = e
+                self.assertTrue(client.publish.called, "the failing transport was never reached")
+                assert raised is not None
+                if debug:
+                    self.assertIs(type(raised), _StageBoom)
+                else:
+                    self.assertIs(type(raised), pm.PipelineError)
+                    self.assertIs(type(raised.__cause__), _StageBoom)
+
     def test_debug_keeps_the_original_traceback(self) -> None:
         """Under -debug the debugger and console must see the stage's own traceback, with no added frames."""
         raised, _ = self._run_stage(True, _raising_stage)
