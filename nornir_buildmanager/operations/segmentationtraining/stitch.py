@@ -23,6 +23,7 @@ import nornir_pools
 from nornir_imageregistration.pillow_helpers import load_image_array
 from nornir_imageregistration.type_info import Shape
 from nornir_shared import prettyoutput
+from nornir_shared.files import replace_when_written
 
 from nornir_buildmanager.operations.segmentationtraining.geometry import (
     CropWindow,
@@ -529,15 +530,9 @@ def write_png(array: NDArray, path: str) -> None:
     The bytes go to a pid/thread-unique ``.tmp`` beside *path*, then ``os.replace`` swaps them in, so a
     crash mid-write never leaves a truncated PNG that later runs would treat as a finished tile.
     """
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temp = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    try:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with replace_when_written(path) as temp:
         Image.fromarray(array, mode="L").save(temp, format="PNG")
-        os.replace(temp, target)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
     leftover = Path(path).with_suffix(LEGACY_CROP_IMAGE_EXT)
     if leftover != Path(path) and leftover.is_file():
         leftover.unlink()

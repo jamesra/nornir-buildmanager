@@ -40,6 +40,7 @@ from typing import Any
 from xml.etree import ElementTree
 
 from annotation_crops.crush_display import CrushInfo
+from nornir_shared.files import replace_when_written
 
 from nornir_buildmanager.operations.segmentationtraining.atomic_io import (
     atomic_write_text,
@@ -703,9 +704,8 @@ class RemoteTileSource:
     @staticmethod
     def _store(path: Path, body: bytes) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-        temp.write_bytes(body)
-        os.replace(temp, path)
+        with replace_when_written(path) as temp:
+            Path(temp).write_bytes(body)
 
 
 # --------------------------------------------------------------------------- session
