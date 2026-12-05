@@ -820,6 +820,19 @@ def ExecuteChain(buildArgs: list[str]) -> None:
         _publish_run_completion(succeeded)
 
 
+def _apply_temp_dir_override() -> None:
+    """Point TEMP, TMP and TMPDIR at ``NORNIR_TEMP_DIR`` (created if needed) when it is set.
+
+    Called before a single pipeline or a ``--then`` chain starts, so both write temp files to the same place.
+    """
+    if 'NORNIR_TEMP_DIR' in os.environ:
+        temp_dir = os.environ['NORNIR_TEMP_DIR']
+        os.makedirs(temp_dir, exist_ok=True)
+        os.environ['TEMP'] = temp_dir
+        os.environ['TMP'] = temp_dir
+        os.environ['TMPDIR'] = temp_dir
+
+
 def Execute(buildArgs=None):
     """Run the nornir-build command line entrypoint.
 
@@ -832,20 +845,14 @@ def Execute(buildArgs=None):
     if buildArgs is None:
         buildArgs = sys.argv[1:]
 
+    _apply_temp_dir_override()
+
     if '--then' in buildArgs:
         ExecuteChain(buildArgs)
         return
 
     # Reorder arguments to support both command-first and volumepath-first patterns
     buildArgs = _ReorderArgs(buildArgs)
-
-    # Change the temp directory if nornir specifies an alternate in the environment variables
-    if 'NORNIR_TEMP_DIR' in os.environ:
-        temp_dir = os.environ['NORNIR_TEMP_DIR']
-        os.makedirs(temp_dir, exist_ok=True)
-        os.environ['TEMP'] = temp_dir
-        os.environ['TMP'] = temp_dir
-        os.environ['TMPDIR'] = temp_dir
 
     InitLogging(buildArgs)
 
