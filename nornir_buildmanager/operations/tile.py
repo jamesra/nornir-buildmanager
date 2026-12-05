@@ -128,18 +128,6 @@ def EstimateMaxTempImageArea() -> int:
 _assembly_pool_limit: int | None = None
 
 
-def _release_cupy_cache() -> None:
-    """Return this process's cached CuPy device and pinned blocks to the driver, so other processes can use them."""
-    cp = nornir_imageregistration.cp
-    pool = getattr(cp, 'get_default_memory_pool', None)
-    if pool is None:
-        return
-    pool().free_all_blocks()
-    pinned_pool = getattr(cp, 'get_default_pinned_memory_pool', None)
-    if pinned_pool is not None:
-        pinned_pool().free_all_blocks()
-
-
 def _cap_cupy_pool_for_assembly(Logger: logging.Logger) -> None:
     """Cap this process's CuPy pool at the device memory free now, before a section's level 001 is assembled.
 
@@ -158,7 +146,7 @@ def _cap_cupy_pool_for_assembly(Logger: logging.Logger) -> None:
         return
     # Imported here: stos_brute_pairs imports stos_brute, which is slow to load.
     from nornir_buildmanager.operations.stos_brute_pairs import gpu_worker_pool_limit
-    _release_cupy_cache()
+    nornir_imageregistration.ReleaseCupyMemoryPools()
     limit = gpu_worker_pool_limit(1)
     if limit is None:
         return
@@ -208,7 +196,7 @@ def _optimized_tiles_with_numpy_fallback(
                        "section's remaining tiles on NumPy (%d done on the GPU)", section_label, e, len(done))
     for tile in mosaic_tileset.values():  # the caller still holds the tileset; drop its GPU images
         tile.ReleaseLoadedImage()
-    _release_cupy_cache()
+    nornir_imageregistration.ReleaseCupyMemoryPools()
     with _numpy_backend():
         for iRow, iCol, tile_image in load_mosaic_tileset().GenerateOptimizedTiles(
                 target_space_scale=target_space_scale, tile_dims=tile_dims,
@@ -2773,7 +2761,7 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
             nornir_pools.ReleaseStagePools()
             # Another process sharing the GPU can use what this section no longer needs.
             if nornir_imageregistration.UsingCupy():
-                _release_cupy_cache()
+                nornir_imageregistration.ReleaseCupyMemoryPools()
 
     return filter_node
 

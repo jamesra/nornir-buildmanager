@@ -157,7 +157,7 @@ def test_worker_defers_an_out_of_memory_pair_unless_told_to_use_numpy(monkeypatc
                                                                       fresh_worker_state) -> None:
     monkeypatch.setattr(stos_brute_pairs, 'run_stos_brute_pair',
                         mock.Mock(side_effect=MemoryError('std::bad_alloc')))
-    monkeypatch.setattr(stos_brute_pairs, '_release_gpu_memory', lambda: None)
+    monkeypatch.setattr(stos_brute_pairs.nornir_imageregistration, 'ReleaseCupyMemoryPools', lambda: None)
     monkeypatch.setattr(stos_brute_pairs, 'GPU_WORKER_OOM_RETRY_WAITS_S', (0.0,))
     monkeypatch.setattr(stos_brute_pairs, '_cuda_context_usable', mock.Mock(side_effect=AssertionError('probed')))
 
@@ -330,7 +330,7 @@ def cap_oom_pair(monkeypatch: pytest.MonkeyPatch, fresh_worker_state) -> mock.Mo
     monkeypatch.setattr(stos_brute_pairs, 'run_stos_brute_pair', pair)
     monkeypatch.setattr(stos_brute_pairs.nornir_imageregistration.mosaic_tileset, '_is_gpu_out_of_memory',
                         lambda e: True)
-    monkeypatch.setattr(stos_brute_pairs, '_release_gpu_memory', lambda: None)
+    monkeypatch.setattr(stos_brute_pairs.nornir_imageregistration, 'ReleaseCupyMemoryPools', lambda: None)
     monkeypatch.setattr(stos_brute_pairs, 'GPU_WORKER_OOM_RETRY_WAITS_S', (3600.0,))
     monkeypatch.setattr(stos_brute_pairs.time, 'sleep', mock.Mock(side_effect=AssertionError('waited')))
     monkeypatch.setattr(stos_brute_pairs, '_cuda_context_usable', mock.Mock(side_effect=AssertionError('probed')))

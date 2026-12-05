@@ -80,7 +80,7 @@ class TestAssemblyPoolCap(unittest.TestCase):
         self.assertEqual(self.pool.limit, 0)
 
     def test_release_returns_device_and_pinned_blocks(self) -> None:
-        tile._release_cupy_cache()
+        nornir_imageregistration.ReleaseCupyMemoryPools()
         self.assertEqual((self.pool.freed, self.pinned.freed), (1, 1))
 
 

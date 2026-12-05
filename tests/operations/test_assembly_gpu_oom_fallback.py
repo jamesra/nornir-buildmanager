@@ -54,7 +54,7 @@ class TestNumpyFallback(unittest.TestCase):
             mock.patch.object(nornir_imageregistration, 'SetActiveComputationLib', side_effect=set_lib),
             mock.patch.object(nornir_imageregistration, 'UsingCupy',
                               side_effect=lambda: state['lib'] == nornir_imageregistration.ComputationLib.cupy),
-            mock.patch.object(tile, '_release_cupy_cache'),
+            mock.patch.object(nornir_imageregistration, 'ReleaseCupyMemoryPools'),
         ]
         for patch in patches:
             patch.start()
@@ -73,7 +73,7 @@ class TestNumpyFallback(unittest.TestCase):
         self.assertEqual([(r, c) for r, c, _ in tiles], [(0, 0), (0, 1), (1, 0), (1, 1)])  # each tile once
         self.assertEqual(second.backend_seen, [nornir_imageregistration.ComputationLib.numpy])
         self.assertTrue(all(t.released for t in first.values()), "the GPU tileset's images are dropped")
-        tile._release_cupy_cache.assert_called_once()
+        nornir_imageregistration.ReleaseCupyMemoryPools.assert_called_once()
         self.assertEqual(self.state['lib'], nornir_imageregistration.ComputationLib.cupy, "the backend is restored")
 
     def test_other_errors_propagate(self) -> None:

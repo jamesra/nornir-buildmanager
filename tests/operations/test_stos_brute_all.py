@@ -661,7 +661,7 @@ def test_gpu_oom_pair_is_retried_after_releasing_memory():
     calls = [MemoryError('std::bad_alloc: cudaErrorMemoryAllocation: out of memory'), done]
     waits: list[float] = []
     with mock.patch.object(stos_brute_pairs, 'run_stos_brute_pair', side_effect=calls) as run, \
-            mock.patch.object(stos_brute_pairs, '_release_gpu_memory') as release, \
+            mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'ReleaseCupyMemoryPools') as release, \
             mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'SetActiveComputationLib') as set_lib:
         assert stos_brute_pairs._run_pair_with_gpu_oom_fallback(_oom_fallback_job(), sleep=waits.append) is done
     assert run.call_count == 2
@@ -676,7 +676,7 @@ def test_gpu_oom_pair_finishes_on_numpy_when_the_gpu_stays_full():
     calls: list[object] = [MemoryError('std::bad_alloc')] * (retries + 1) + [done]
     libs: list[object] = []
     with mock.patch.object(stos_brute_pairs, 'run_stos_brute_pair', side_effect=calls) as run, \
-            mock.patch.object(stos_brute_pairs, '_release_gpu_memory'), \
+            mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'ReleaseCupyMemoryPools'), \
             mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'SetActiveComputationLib',
                               side_effect=lambda lib, **_: libs.append(lib)):
         assert stos_brute_pairs._run_pair_with_gpu_oom_fallback(_oom_fallback_job(), sleep=lambda _s: None) is done
@@ -687,7 +687,7 @@ def test_gpu_oom_pair_finishes_on_numpy_when_the_gpu_stays_full():
 
 def test_a_non_memory_error_is_not_retried():
     with mock.patch.object(stos_brute_pairs, 'run_stos_brute_pair', side_effect=ValueError('bad input')) as run, \
-            mock.patch.object(stos_brute_pairs, '_release_gpu_memory') as release, \
+            mock.patch.object(stos_brute_pairs.nornir_imageregistration, 'ReleaseCupyMemoryPools') as release, \
             pytest.raises(ValueError):
         stos_brute_pairs._run_pair_with_gpu_oom_fallback(_oom_fallback_job(), sleep=lambda _s: None)
     assert run.call_count == 1

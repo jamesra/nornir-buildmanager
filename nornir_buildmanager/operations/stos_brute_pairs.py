@@ -364,13 +364,6 @@ GPU_WORKER_OOM_RETRY_WAITS_S: tuple[float, ...] = (5.0, 30.0, 120.0)
 memory held by another process is often returned within minutes."""
 
 
-def _release_gpu_memory() -> None:
-    """Return this process's cached CuPy device and pinned blocks to the driver."""
-    cp = nornir_imageregistration.cp
-    cp.get_default_memory_pool().free_all_blocks()  # pyright: ignore[reportAttributeAccessIssue]
-    cp.get_default_pinned_memory_pool().free_all_blocks()  # pyright: ignore[reportAttributeAccessIssue]
-
-
 GPU_WORKER_OOM_DEFERRALS: int = 6
 """Times a pair the GPU still had no memory for (after ``GPU_WORKER_OOM_RETRY_WAITS_S``) goes back to the end of a
 worker's queue before it is registered on NumPy. A full-resolution masked grid on NumPy takes hours (RC1, 2026-11-21:
@@ -441,7 +434,7 @@ def _run_pair_with_gpu_oom_fallback(job: StosBrutePairJob,
         """A pool-cap OOM: no wait helps. Without NumPy fallback the executor runs the pair alone."""
         if not _is_pool_cap_exceeded(e):
             return False
-        _release_gpu_memory()
+        nornir_imageregistration.ReleaseCupyMemoryPools()
         if not numpy_fallback:
             raise GpuPoolCapExceededError(f"StosBrute pair {job.pair_name} needs more GPU memory than this "
                                           f"worker's pool cap ({type(e).__name__}: {e})", job.pair_name) from e
@@ -459,7 +452,7 @@ def _run_pair_with_gpu_oom_fallback(job: StosBrutePairJob,
                 break
             _logger.warning("StosBrute pair %s: GPU out of memory (%s: %s); returning cached GPU memory and "
                             "retrying in %.0f s", job.pair_name, type(e).__name__, e, wait_s)
-            _release_gpu_memory()
+            nornir_imageregistration.ReleaseCupyMemoryPools()
             sleep(wait_s)
     else:
         try:
@@ -469,14 +462,14 @@ def _run_pair_with_gpu_oom_fallback(job: StosBrutePairJob,
                 raise
             if not _over_cap(e):
                 if not numpy_fallback:
-                    _release_gpu_memory()
+                    nornir_imageregistration.ReleaseCupyMemoryPools()
                     raise GpuOutOfMemoryDeferredError(
                         f"StosBrute pair {job.pair_name}: GPU still out of memory after "
                         f"{len(GPU_WORKER_OOM_RETRY_WAITS_S)} retries ({type(e).__name__}: {e})",
                         job.pair_name) from e
                 _logger.warning("StosBrute pair %s: GPU still out of memory after %d retries (%s); registering "
                                 "it on NumPy", job.pair_name, len(GPU_WORKER_OOM_RETRY_WAITS_S), e)
-    _release_gpu_memory()
+    nornir_imageregistration.ReleaseCupyMemoryPools()
     nornir_imageregistration.SetActiveComputationLib(nornir_imageregistration.ComputationLib.numpy)
     try:
         return run_stos_brute_pair(job)
@@ -532,7 +525,7 @@ def run_stos_brute_pair_on_gpu_worker(job: StosBrutePairJob, numpy_fallback: boo
                            f"probe failed); pair {job.pair_name} not registered")
     try:
         if exclusive:
-            _release_gpu_memory()
+            nornir_imageregistration.ReleaseCupyMemoryPools()
             limit = _exclusive_pool_limit()
             _logger.info("StosBrute pair %s: registering it alone on the GPU with a %.1f GB pool cap",
                          job.pair_name, limit / 2 ** 30)
@@ -542,7 +535,7 @@ def run_stos_brute_pair_on_gpu_worker(job: StosBrutePairJob, numpy_fallback: boo
         finally:
             # A poisoned context fails these too; the probe below reports that, not this.
             with contextlib.suppress(Exception):
-                _release_gpu_memory()
+                nornir_imageregistration.ReleaseCupyMemoryPools()
                 if exclusive:
                     _set_pool_limit(_worker_pool_limit)
     except (GpuOutOfMemoryDeferredError, GpuPoolCapExceededError):
