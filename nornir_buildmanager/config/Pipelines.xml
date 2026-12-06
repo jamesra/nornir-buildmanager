@@ -731,7 +731,7 @@
 
 
     <Pipeline Name="SetFilterLock"
-              Help="Set the locked flag on filters.  Locked filters will not have images recalculated.">
+              Help="Set the locked flag on filters.  A locked filter is not deleted: its folder, contrast settings, crush step and tile gains are kept even when they no longer match the build arguments, and an already populated locked filter is not contrast-adjusted again.  The image, tile pyramid and tileset inside a locked filter are still rebuilt when they are out of date.">
         <Arguments>
             <Argument flag="-Locked" dest="Locked" type="int"
                       help="Lock value, 0 = unlocked, 1 = locked" required="True"/>
@@ -799,7 +799,7 @@
             <Argument flag="-Channels" dest="ChannelRegEx" default="*"
                       help="Regular expression describing channels to be edited" required="False"/>
             <Argument flag="-Transform" dest="TransformRegEx" default="*"
-                      help="Name of the transform to lock/unlock" required="False"/>
+                      help="Regular expression describing transform names whose input transform checksum is updated" required="False"/>
         </Arguments>
 
         <Iterate VariableName="SectionNode" XPath="Block/Section">
@@ -821,14 +821,14 @@
               Help="Remove a transform from the volume entirely">
         <Arguments>
             <Argument flag="-IgnoreLock" action="store_true" dest="IgnoreLock"
-                      help="Ignore Filter and Transform Locks, use with care." required="True"/>
+                      help="Ignore Filter and Transform Locks, use with care." required="False"/>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to edit.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
                       required="True"/>
             <Argument flag="-Channels" dest="ChannelRegEx" default="*"
                       help="Regular expression describing channels to be edited" required="False"/>
             <Argument flag="-Transform" dest="TransformRegEx" default="*"
-                      help="Name of the transform to lock/unlock" required="True"/>
+                      help="Regular expression describing transform names to remove" required="True"/>
         </Arguments>
 
         <Iterate VariableName="SectionNode" XPath="Block/Section">
@@ -1094,7 +1094,7 @@
             <Iterate VariableName="ChannelNode" XPath="Channel">
                 <RequireMatch Attribute="Name" RegEx="#ChannelRegEx"/>
 
-                <Iterate VariableName="TransformNode" XPath="Transform">
+                <Iterate VariableName="TransformNode" XPath="Transform" Validate="False">
                     <RequireMatch Attribute="Name" RegEx="#TransformRegEx"/>
 
                     <PythonCall Function="setters.SetLocked" Node="#TransformNode"

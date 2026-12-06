@@ -9,8 +9,7 @@ import os
 import shutil
 
 import nornir_buildmanager
-from nornir_buildmanager.volumemanager import XElementWrapper, FilterNode
-import nornir_shared
+from nornir_buildmanager.volumemanager import XElementWrapper, XResourceElementWrapper, FilterNode
 from nornir_shared import *
 
 
@@ -103,24 +102,27 @@ def RemoveNode(Node):
     return Parent
 
 
-def RemoveChannelChildNode(Node, IgnoreLock, **kwargs):
-    '''Delete a child element of a filter, respecting locks if necessary'''
+def RemoveChannelChildNode(Node: XResourceElementWrapper, IgnoreLock: bool = False,
+                           **kwargs) -> XElementWrapper | None:
+    """Delete a node under a channel unless it or its enclosing filter is locked.
+
+    A node inside a filter (image, tile pyramid, tileset) is kept when that filter is locked. A FilterNode, or a node
+    directly under a channel such as a transform, has no enclosing filter; only its own lock applies. ``IgnoreLock``
+    skips both checks, but ``Clean`` still refuses to delete a node whose own lock is set.
+
+    :return: The node's parent, for the pipeline to save, when removal was attempted; None when a lock kept it.
+    """
     Parent = Node.Parent
 
-    if not isinstance(Node, FilterNode):
-        ParentFilter = Node.FindParent('Channel')
-
-    if not ParentFilter is None:
-        Locked = ParentFilter.Locked
-        if Locked and not IgnoreLock:
-            nornir_shared.prettyoutput.Log(f"Filter Locked. Ignoring: {Node.FullPath}")
-            return
-    else:
-        nornir_shared.prettyoutput.LogErr("Unable to find filter for node {0}".format(str(Node)))
+    if not IgnoreLock:
+        ParentFilter = None if isinstance(Node, FilterNode) else Node.FindParent('Filter')
+        if ParentFilter is not None and ParentFilter.Locked:
+            prettyoutput.Log(f"Filter Locked. Ignoring: {Node.FullPath}")
+            return None
 
     if Node.Locked and not IgnoreLock:
-        nornir_shared.prettyoutput.Log(f"Node Locked. Ignoring: {Node.FullPath}")
-        return
+        prettyoutput.Log(f"Node Locked. Ignoring: {Node.FullPath}")
+        return None
 
     prettyoutput.Log(f"Removing {Node.FullPath}")
     Node.Clean()
