@@ -15,11 +15,13 @@ nornir-build %1 CreateVikingXML -StosGroup Grid32 -StosMap FinalStosMap -OutputF
 title RefineSectionAlignment
 nornir-build %1 RefineSectionAlignment -InputGroup Grid -InputDownsample 32 -OutputGroup Grid -OutputDownsample 16 -Filters Leveled
 title SliceToVolume
-nornir-build %1 SliceToVolume -Downsample 16 -InputGroup Grid -OutputGroup SliceToVolume -linear_factor 0.05 -travel_limit 512 -reblend_iterations 8 -reblend_tolerance 0.5
+nornir-build %1 SliceToVolume -Downsample 16 -InputGroup Grid -OutputGroup SliceToVolume -NoLinearBlend
 title ScaleVolumeTransforms
 nornir-build %1 ScaleVolumeTransforms -InputGroup SliceToVolume -InputDownsample 16 -OutputDownsample 1
+title LinearizeVolume
+nornir-build %1 LinearizeVolume -InputGroup SliceToVolume -InputDownsample 1 -OutputGroup SliceToVolumeLinear -min_blend 0.005 -max_blend 0.05 -travel_limit 512 -reblend_iterations 8 -reblend_tolerance 0.5
 title CreateVikingXML
-nornir-build %1 CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolume1 -StosMap SliceToVolume
+nornir-build %1 CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolume1 -StosGroup SliceToVolumeLinear1 -StosMap SliceToVolume
 title MosaicToVolume
 nornir-build %1 MosaicToVolume -InputTransform Grid -OutputTransform ChannelToVolume -Channels (?!Registered)
 title Assemble
