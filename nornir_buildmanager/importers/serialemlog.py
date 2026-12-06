@@ -959,7 +959,7 @@ def PlotDriftGrid(DataSource, OutputImageFile):
         # c.append( (fraction, fraction, fraction) )
         c.append('gray')
 
-    title = "Drift recorded at each capture position in mosaic\nradius = dwell time ^ 2, color = # of tries"
+    title = "Last drift reading at each capture position in mosaic\nsquare area grows with sqrt(last drift)"
 
     plot.Scatter(x, y, s, c=c, marker='s', Title=title, XAxisLabel='X', YAxisLabel='Y', OutputFilename=OutputImageFile)
     return

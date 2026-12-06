@@ -32,7 +32,8 @@ def render(value: Any, indent: int = 0) -> str:
 def reference_value_to_cell(value: Any, IndentLevel: int) -> HTMLBuilder:
     """The isinstance ladder as it was before the dispatch table, used as an oracle."""
     HTML = HTMLBuilder(IndentLevel)
-    if hasattr(value, 'bgColor'):
+    # No bgcolor attribute without a colour: ColumnList's default None used to render bgcolor="None".
+    if getattr(value, 'bgColor', None):
         HTML.Add('<td bgcolor="%s" valign="top">\n' % value.bgColor)  # noqa: UP031 - mirrors old code
     else:
         HTML.Add('<td valign="top">')
@@ -115,6 +116,25 @@ def test_column_list_renders_like_plain_list_plus_caption_and_color() -> None:
         '<td bgcolor="red" valign="top">\n <table>\n  <tr>\n   <td valign="top">   a   </td>\n'
         '   <td valign="top">   b   </td>\n  </tr>\n  cap </table>\n</td>\n'
     )
+
+
+def test_column_list_without_color_has_no_bgcolor() -> None:
+    """A report row with no colour set omits bgcolor; bgcolor="None" rendered the cell nearly black."""
+    columns = ColumnList("a", "b")
+    cell = render(columns, 0)
+    row = str(getattr(reporting, "__ValueToTableRow")(columns, 0))
+    for html in (cell, row):
+        assert 'bgcolor="None"' not in html
+        assert "bgcolor" not in html
+    assert cell.startswith('<td valign="top">')
+    assert row.startswith('<tr>')
+
+
+def test_column_list_with_color_keeps_bgcolor_on_row() -> None:
+    columns = ColumnList("a")
+    columns.bgColor = "#A0FFA0"
+    row = str(getattr(reporting, "__ValueToTableRow")(columns, 0))
+    assert row.startswith('<tr bgcolor="#A0FFA0">\n')
 
 
 def test_plain_list_renders_columns() -> None:

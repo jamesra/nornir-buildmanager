@@ -22,6 +22,7 @@ from nornir_buildmanager.volumemanager import (
 )
 import nornir_buildmanager.importers.idoc as idoc
 import nornir_buildmanager.importers.serialemlog as serialemlog
+from nornir_buildmanager.importers.shared import CRUSHED_FILTER_NAME
 from nornir_buildmanager.pipelinemanager import ArgumentSet
 import nornir_imageregistration.core
 import nornir_pools
@@ -864,6 +865,20 @@ def __ScaleImage(ImageNode, HtmlPaths, MaxImageWidth: int, MaxImageHeight: int):
     return ImgSrcPath, Height, Width
 
 
+def _CrushedTilesFilter(filter_node: FilterNode) -> FilterNode | None:
+    """The channel's crushed filter when ``filter_node`` is another filter of a crushed section, else None.
+
+    Crushed sections keep their tiles in the crushed filter (Quantized); their other filters (Leveled) hold only
+    assembled images. Legacy sections have no crushed filter, so they get None.
+    """
+    if filter_node.Name == CRUSHED_FILTER_NAME:
+        return None
+    channel_node = filter_node.Parent
+    if channel_node is None:
+        return None
+    return channel_node.GetChildByAttrib('Filter', 'Name', CRUSHED_FILTER_NAME)  # type: ignore[return-value]
+
+
 def HTMLFromFilterNode(filter, htmlpaths, MaxImageWidth=None, MaxImageHeight=None, **kwargs):
     """Create the HTML to display the basic information about a filter"""
     assert (not filter is None)
@@ -884,8 +899,15 @@ def HTMLFromFilterNode(filter, htmlpaths, MaxImageWidth=None, MaxImageHeight=Non
         HTML.Add("</TD></TR>")
 
     HTML.Add("<TR>")
+    crushed_filter = _CrushedTilesFilter(filter)
     if filter.HasTileset:
         HTML.Add('<TD align="center" bgcolor="#A0FFA0">Optimized</TD>')
+    elif crushed_filter is not None:
+        # A crushed section's Leveled filter never gets tiles; Viking's tiles are the crushed filter's, so report those.
+        if crushed_filter.HasTileset:
+            HTML.Add(f'<TD align="center" bgcolor="#A0FFA0">Optimized ({crushed_filter.Name})</TD>')
+        else:
+            HTML.Add(f'<TD align="center" bgcolor="#FFA0A0">Unoptimized ({crushed_filter.Name})</TD>')
     else:
         HTML.Add('<TD align="center" bgcolor="#FFA0A0">Unoptimized</TD>')
 
@@ -1386,8 +1408,9 @@ def __AppendHTML(html, newHtml, IndentLevel):
 def __ValueToTableRow(value, IndentLevel):
     HTML = HTMLBuilder(IndentLevel)
 
-    if hasattr(value, 'bgColor'):
-        bgColor = value.bgColor
+    # ColumnList always has a bgColor attribute, None when unset; bgcolor="None" renders nearly black.
+    bgColor = getattr(value, 'bgColor', None)
+    if bgColor:
         HTML.Add('<tr bgcolor="%s">\n' % bgColor)
     else:
         HTML.Add('<tr>')
@@ -1409,8 +1432,8 @@ def __ValueToTableCell(value, IndentLevel):
     deeper, chosen by the first matching type in the table below.
     """
     HTML = HTMLBuilder(IndentLevel)
-    if hasattr(value, 'bgColor'):
-        bgColor = value.bgColor
+    bgColor = getattr(value, 'bgColor', None)
+    if bgColor:
         HTML.Add('<td bgcolor="%s" valign="top">\n' % bgColor)
     else:
         HTML.Add('<td valign="top">')

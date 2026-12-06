@@ -78,7 +78,11 @@ class FilterNode(XNamedContainerElementWrapped, ContrastHandler):
 
     @property
     def CrushDisplayRange(self) -> tuple[float, float] | None:
-        """Display window (min, max) in codes of a crushed filter, for viewers; no nornir stage reads it."""
+        """Display window (min, max) in codes of a crushed filter, set at import and exported for viewers.
+
+        AdjustAssembledContrast (``operations/tile.py``) also reads it: it maps the crushed filter's assembled
+        images linearly from this window to 8 bits to build Leveled, the input the registration stages use.
+        """
         low = self.attrib.get('CrushDisplayMin', None)
         high = self.attrib.get('CrushDisplayMax', None)
         if low is None or high is None:
