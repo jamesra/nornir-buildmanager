@@ -1205,6 +1205,12 @@
                 <!-- Build a downsampled image of the mosaic -->
                 <Select VariableName="transform_node" XPath="Transform[@Name='#TransformName']"/>
 
+                <!-- With -ChannelPrefix, fail rather than skip when -Filters names only filters without tiles in a
+                     channel that has tiles (a crushed section's Leveled: assemble Quantized, then
+                     AdjustAssembledContrast) -->
+                <PythonCall Function="tile.RequireAssembleTiles" channel_node="#ChannelNode"
+                            FilterRegEx="#FilterRegEx" OutputChannelPrefix="#OutputChannelPrefix"/>
+
                 <Iterate VariableName="filter_node" XPath="Filter">
                     <RequireMatch Attribute="Name" RegEx="#FilterRegEx"/>
 

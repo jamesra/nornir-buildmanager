@@ -69,6 +69,7 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   --then LinearizeVolume -InputGroup SliceToVolume -InputDownsample 1 -OutputGroup SliceToVolumeLinear -min_blend 0.005 -max_blend 0.05 -travel_limit 512 -reblend_iterations 8 -reblend_tolerance 0.5 \
   --then CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolume1 -StosGroup SliceToVolumeLinear1 -StosMap SliceToVolume \
   --then MosaicToVolume -InputTransform Grid -OutputTransform ChannelToVolume -Channels '(?!Registered)' \
-  --then Assemble -Channels '(?!Registered)' -Filters Leveled -Downsample 32 -NoInterlace -Transform ChannelToVolume -ChannelPrefix Registered_ \
+  --then Assemble -Channels '(?!Registered)' -Filters '^(Leveled|Quantized)$' -Downsample 32 -NoInterlace -Transform ChannelToVolume -ChannelPrefix Registered_ \
+  --then AdjustAssembledContrast -Channels Registered -InputFilter Quantized -OutputFilter Leveled -Downsample 32 \
   --then MosaicReport -PruneFilter Raw8 -ContrastFilter Raw8 -AssembleFilter Leveled -AssembleDownsample 32 -Output VolumeReport \
   --then ExportImages -Channels Registered -Filters Leveled -Downsample 32 -Output "$VOLUME_DIR/Registered"

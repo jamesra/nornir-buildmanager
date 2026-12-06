@@ -25,7 +25,9 @@ nornir-build %1 CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolu
 title MosaicToVolume
 nornir-build %1 MosaicToVolume -InputTransform Grid -OutputTransform ChannelToVolume -Channels (?!Registered)
 title Assemble
-nornir-build %1 Assemble -Channels (?!Registered) -Filters Leveled -Downsample 32 -NoInterlace -Transform ChannelToVolume -ChannelPrefix Registered_
+nornir-build %1 Assemble -Channels (?!Registered) -Filters "^(Leveled|Quantized)$" -Downsample 32 -NoInterlace -Transform ChannelToVolume -ChannelPrefix Registered_
+title AdjustAssembledContrast
+nornir-build %1 AdjustAssembledContrast -Channels Registered -InputFilter Quantized -OutputFilter Leveled -Downsample 32
 title MosaicReport
 nornir-build %1 MosaicReport -PruneFilter Raw8 -ContrastFilter Raw8 -AssembleFilter Leveled -AssembleDownsample 32 -Output VolumeReport
 title ExportImages

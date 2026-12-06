@@ -13,6 +13,7 @@ import logging
 import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import time
@@ -1384,6 +1385,36 @@ def GenerateHistogramImage(HistogramElement: HistogramNode,
         return None
 
 
+def RequireAssembleTiles(channel_node: ChannelNode, FilterRegEx: str, OutputChannelPrefix: str | None = None,
+                         **kwargs) -> None:
+    """Stop Assemble into a new channel when the filters asked for have no tiles but another filter of the channel has.
+
+    Crushed sections keep their tiles in Quantized; their Leveled filter holds only the assembled images
+    AdjustAssembledContrast made, so TEMAlign's ``Assemble -Filters Leveled -ChannelPrefix Registered_`` assembled
+    nothing there and the registered export was silently missing (docs tutorial on RC2_4Square, 2026-12-06).
+    Only a -ChannelPrefix run fails: there the skipped filter leaves the new channel without its images, while
+    without one the filter keeps the assembled images it has (TEMBuildLegacy passing over built crushed sections).
+    A channel with no tiles at all (a Registered_ channel) and a request that matches no filter are left to the
+    pipeline's usual skipping.
+    """
+    if not OutputChannelPrefix or FilterRegEx is None or FilterRegEx == '*':
+        return
+    filters = list(channel_node.Filters)  # findall may return an iterator; it is read twice
+    requested = [f for f in filters if re.match(FilterRegEx, f.Name) is not None]
+    if not requested or any(f.HasTilePyramid for f in requested):
+        return
+    tiled = [f.Name for f in filters if f.HasTilePyramid]
+    if not tiled:
+        return
+    section_node = channel_node.FindParent('Section')
+    section = section_node.Number if section_node is not None else '?'
+    raise NornirUserException(
+        f"Assemble: section {section} channel {channel_node.Name}: filter(s) "
+        f"{', '.join(f.Name for f in requested)} have no tiles to assemble; this channel's tiles are in "
+        f"{', '.join(tiled)}. A crushed section's Leveled filter holds only assembled images: assemble -Filters "
+        f"Quantized, then run AdjustAssembledContrast -InputFilter Quantized -OutputFilter Leveled.")
+
+
 def AssembleTransform(Parameters, Logger, filter_node, transform_node, OutputChannelPrefix=None, UseCluster=True,
                       ThumbnailSize=256, Interlace=True, CropBox=None, **kwargs):
     return AssembleTransformScipy(Parameters, Logger, filter_node, transform_node, OutputChannelPrefix,
@@ -1616,7 +1647,9 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
     InputFilterMaskName = filter_node.GetOrCreateMaskName()
 
     if not filter_node.HasTilePyramid:
-        Logger.warn("Input filter %s has no tile pyramid" % filter_node.FullPath)
+        # Expected for assembled-only filters (a crushed section's Leveled, Blob) matched by -Filters;
+        # RequireAssembleTiles stops the pipeline when no requested filter of the channel has tiles.
+        Logger.info("Skipping %s: it has no tile pyramid", filter_node.FullPath)
         return
 
     [AddedChannel, OutputChannelNode] = __GetOrCreateOutputChannelForPrefix(OutputChannelPrefix, InputChannelNode)
@@ -1646,6 +1679,10 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
         input_histogram = filter_node.CodeHistogram
         if OutputFilterNode is not filter_node and input_histogram is not None:
             OutputFilterNode.SetCodeHistogram(input_histogram)
+        # And the display range: AdjustAssembledContrast maps the output's assembled codes with it (TEMAlign's
+        # Registered_ channels).
+        if OutputFilterNode is not filter_node and OutputFilterNode.CrushDisplayRange != filter_node.CrushDisplayRange:
+            OutputFilterNode.CrushDisplayRange = filter_node.CrushDisplayRange
 
     PyramidLevels = nornir_shared.misc.SortedListFromDelimited(kwargs.get('Levels', [1, 2, 4, 8, 16, 32, 64, 128, 256]))
 
