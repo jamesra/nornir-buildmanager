@@ -6,7 +6,7 @@ Constructs 2D and 3D datasets from 2D image mosaics using the Nornir tools.
 
 - CLI entrypoint: `nornir-build`
 - Typical import: `nornir-build ImportIDoc /data/volume /data/idoc`
-- Typical preparation: `nornir-build Prune /data/volume -InputFilter Raw8 -DefaultThreshold 0.2`
+- Typical preparation (legacy 8-bit TEM): `nornir-build Prune /data/volume -InputFilter Raw8 -Downsample 4 -Channels TEM -DefaultThreshold 10.0`
 - Typical registration: `nornir-build Mosaic /data/volume -InputFilter Raw8 -InputTransform Prune`
 
 ### VolumeData.xml locations (ImportIDoc)

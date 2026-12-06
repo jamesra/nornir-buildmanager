@@ -158,7 +158,7 @@
     </Pipeline>
 
     <Pipeline Name="Prune"
-              Help="Removes tiles without enough features for proper alignment." Description="Scores tiles for texture complexity and removes low-information tiles from a mosaic transform. Run before Mosaic to improve registration robustness." Epilog="Example: nornir-build Prune /data/volume -InputFilter Raw8 -DefaultThreshold 0.2 -Sections 1-10">
+              Help="Removes tiles without enough features for proper alignment." Description="Scores tiles for texture complexity and removes low-information tiles from a mosaic transform. Run before Mosaic to improve registration robustness." Epilog="Example (legacy 8-bit TEM volume, as TEMBuildLegacy.sh runs it; crushed volumes use -InputFilter Quantized -DefaultThreshold 400): nornir-build Prune /data/volume -InputFilter Raw8 -Downsample 4 -Channels TEM -DefaultThreshold 10.0 -Sections 1-10">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
@@ -849,7 +849,7 @@
 
 
     <Pipeline Name="Mosaic"
-              Help="Aligns tiles of a filter into a single mosaic.  Produces an assembled mosaic image." Description="Runs grid registration/refinement to produce an output transform and assembled mosaic for each selected section/channel." Epilog="Example: nornir-build Mosaic /data/volume -InputFilter Raw8 -InputTransform Prune -OutputTransform Grid -RegistrationDownsample 4">
+              Help="Aligns tiles of a filter into a single mosaic.  Writes mosaic transforms only; run Assemble to make the image." Description="Translates each tile into place (Translated_&lt;InputTransform&gt;), then refines it with a grid of control points (the output transform), for each selected section/channel.  No image is assembled." Epilog="Example: nornir-build Mosaic /data/volume -InputFilter Raw8 -InputTransform Prune -OutputTransform Grid -RegistrationDownsample 4">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
@@ -1008,7 +1008,7 @@
     </Pipeline>
 
     <Pipeline Name="MosaicNoTranslate"
-              Help="Aligns tiles of a filter into a single mosaic.  Produces an assembled mosaic image.  Assumes stage coordinates are correct and refines distortions only without translating tiles.">
+              Help="Aligns tiles of a filter into a single mosaic.  Writes the mosaic transform only; run Assemble to make the image.  Assumes stage coordinates are correct and refines distortions only without translating tiles.">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
@@ -1939,7 +1939,7 @@
             <Argument flag="-Channels" dest="ChannelRegEx" default="*"
                       help="Regular expression describing channels to be assembled"
                       required="False"/>
-            <Argument flag="-InputFilter" dest="InputFilter" default="Leveled"
+            <Argument flag="-InputFilter" dest="InputFilter"
                       help="Name of filter to create blob filter for" required="True"/>
             <Argument flag="-Levels" dest="BlobDownsampleLevels"
                       default="1" help="Downsample levels to be blobbed" required="False"/>
@@ -2388,12 +2388,12 @@
                       type="int" help="Downsample level to use for SliceToVolume"
                       required="False"/>
             <Argument flag="-InputGroup" default="StosGrid" dest="StovInputGroup"
-                      type="str" help="Map describing which sections register to each other"
+                      type="str" help="Slice-to-slice transform group whose transforms are composed, named without its downsample: the group read is this name followed by -Downsample (Grid and 16 read Grid16)"
                       required="True"/>
             <Argument flag="-OutputGroup" default="SliceToVolume" dest="StovOutputGroupName"
                       type="str" help="Name of output group" required="False"/>
             <Argument flag="-InputMap" default="FinalStosMap" dest="InputMap"
-                      type="str" help="Name of output group" required="False"/>
+                      type="str" help="StosMap describing which sections register to each other; each section's slice-to-slice transforms are chained along its mappings to the root section" required="False"/>
             <Argument flag="-OutputMap" dest="OutputMap" type="str"
                       help="Name of output registration map.  Defaults to -OutputGroup name if omitted."
                       required="False"/>
