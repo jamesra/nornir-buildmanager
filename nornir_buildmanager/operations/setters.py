@@ -136,9 +136,26 @@ def RefuseCrushedContrast(FilterNode, **kwargs) -> None:
         "(-Min/-Max are cumulative fractions of the code histogram, e.g. 0.0001 and 0.9999, not intensities).")
 
 
+def _CrushedContrastText(FilterElement, crush: noise_crush.CrushParams) -> str:
+    """A crushed filter's display range (codes) and noise step (source counts); it has no min/max/gamma cutoffs."""
+    display = FilterElement.CrushDisplayRange
+    if display is None:
+        range_text = "no display range (run ComputeCodeHistograms)"
+    else:
+        range_text = f"{display[0]:g}".ljust(8) + f"{display[1]:g}".ljust(8) + "display range in codes"
+    return f"{range_text}; noise step {crush.step:g} counts (k={crush.k:g} x sigma={crush.sigma:g})"
+
+
 def PrintContrast(FilterElement, **kwargs):
+    """Print a filter's contrast: min, max and gamma, or for a crushed filter its display range and noise step."""
     ChannelElement = FilterElement.FindParent('Channel')
     SectionElement = FilterElement.FindParent('Section')
+
+    crush = noise_crush.CrushParams.from_attributes(FilterElement.attrib)
+    if crush is not None:
+        print(f"{SectionElement.Number:d}".ljust(6) + ChannelElement.Name.ljust(16) + FilterElement.Name.ljust(16) +
+              _CrushedContrastText(FilterElement, crush))
+        return
 
     minI = FilterElement.MinIntensityCutoff
     maxI = FilterElement.MaxIntensityCutoff
