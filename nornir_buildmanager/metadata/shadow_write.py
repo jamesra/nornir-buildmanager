@@ -66,6 +66,10 @@ _known_volume_roots: set[str] = set()
 _known_signatures: dict[str, dict[str, tuple[int, int]] | None] = {}
 _known_signatures_lock = threading.Lock()
 
+# Volumes for which this process already logged, at info, a container re-synced after an outside change.
+_outside_change_reported: set[str] = set()
+_outside_change_reported_lock = threading.Lock()
+
 
 class _Session(threading.local):
     """Per-thread state of :func:`save_session`: nesting depth and one open connection per database."""
@@ -255,12 +259,30 @@ def _check_loaded_container_in(volume_root: str, container_dir: str, loaded_xml:
     if stored != signature:
         synced = _shadow_container(container_dir, loaded_xml, signature)
         if synced and stored is not None:
-            logger.info("VolumeData.xml for %s changed outside the pipeline; SQLite copy refreshed", container_dir)
+            _log_outside_change(volume_root, container_dir)
         elif synced:
             logger.debug("VolumeData.xml for %s had no recorded signature; SQLite copy synced", container_dir)
     # Remembered even when the container is not linked into the database yet, so later loads in
     # this process do not retry it; its parent's save adds it.
     _remember_signature(volume_root, key, signature)
+
+
+def _log_outside_change(volume_root: str, container_dir: str) -> None:
+    """Log a container re-synced because its file changed outside the pipeline: info once per volume, then debug.
+
+    A copied volume changes every container's signature at once: ``cp -r`` resets mtimes, and even ``cp -a``
+    onto a file system that keeps whole-second mtimes (a Docker Desktop bind mount of a Windows folder) rounds
+    them. Each refresh is needed, but one info line per folder (36 on the tutorial volume) buried the build log.
+    """
+    with _outside_change_reported_lock:
+        first = volume_root not in _outside_change_reported
+        _outside_change_reported.add(volume_root)
+    if first:
+        logger.info("VolumeData.xml for %s changed outside the pipeline (edited, or copied without its exact "
+                    "timestamps); SQLite copy refreshed. Further folders of %s refreshed this way are logged at "
+                    "debug.", container_dir, volume_root)
+    else:
+        logger.debug("VolumeData.xml for %s changed outside the pipeline; SQLite copy refreshed", container_dir)
 
 
 def after_container_saved(container_dir: str,

@@ -71,6 +71,7 @@ def read_source(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     else:
         monkeypatch.delenv(feature_flags.READ_SQLITE_ENV, raising=False)
     monkeypatch.setattr(shadow_write, '_known_signatures', {})
+    monkeypatch.setattr(shadow_write, '_outside_change_reported', set())
     return request.param
 
 
@@ -160,6 +161,31 @@ def test_hand_edited_file_is_resynced_on_load(monkeypatch, tmp_path, caplog) -> 
     assert _stored_signature(root, section) == shadow_write.file_signature(os.path.join(section, 'VolumeData.xml'))
     assert any('changed outside the pipeline' in r.getMessage() and section in r.getMessage()
                for r in caplog.records)
+
+
+def test_a_copied_volume_logs_one_info_line_not_one_per_folder(monkeypatch, tmp_path, caplog) -> None:
+    """Every container of a copy refreshes, but only the first is logged at info (tutorial volume, 2026-12-06).
+
+    Shifting every VolumeData.xml's mtime stands in for ``cp -r`` (copy time) or ``cp -a`` onto a bind mount
+    that keeps whole-second mtimes; both left every stored signature stale.
+    """
+    root = _volume(tmp_path)
+    containers = [dirpath for dirpath, _, filenames in os.walk(root) if 'VolumeData.xml' in filenames]
+    assert len(containers) > 2
+    for container in containers:
+        path = os.path.join(container, 'VolumeData.xml')
+        mtime_ns = os.stat(path).st_mtime_ns
+        os.utime(path, ns=(mtime_ns, mtime_ns - 1_500_000_000))
+    synced = _count_syncs(monkeypatch)
+
+    with caplog.at_level(logging.DEBUG, logger=shadow_write.__name__):
+        _load_all(root)
+
+    assert sorted(synced) == sorted(os.path.abspath(c) for c in containers)
+    outside = [r for r in caplog.records if 'changed outside the pipeline' in r.getMessage()]
+    assert len(outside) == len(containers)
+    assert [r.levelno for r in outside].count(logging.INFO) == 1
+    assert _differences(root) == []
 
 
 def test_unchanged_files_cause_no_database_write(monkeypatch, tmp_path) -> None:
