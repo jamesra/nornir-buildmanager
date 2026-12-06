@@ -53,11 +53,18 @@ class TestRestoreManualOffsets(_TempDir):
     def test_a_missing_file_is_restored_from_the_report(self):
         used = [TileOffset(A=445, B=17, Y=-4800.0, X=1300.0, Comment='1637 block')]
         self.write_report(used)
-        with mock.patch.object(registration.prettyoutput, 'LogErr') as logged:
+        logger = mock.Mock()
+        with mock.patch.object(registration.prettyoutput, 'LogErr') as logged_err, \
+                mock.patch.object(registration.prettyoutput, 'Log') as logged:
             self.assertTrue(registration._RestoreManualOffsets(self.offsets_path, self.report_path,
-                                                               _FakeTransformNode({'ManualOffsetsCount': '1'}), None))
+                                                               _FakeTransformNode({'ManualOffsetsCount': '1'}), logger))
         self.assertEqual(used, LoadMosaicOffsets(self.offsets_path))
         self.assertIn('restored 1 offsets', str(logged.call_args))
+        # A successful restore is reported at info, not as an error or warning.
+        logged_err.assert_not_called()
+        logger.info.assert_called_once()
+        logger.warning.assert_not_called()
+        logger.error.assert_not_called()
 
     def test_offsets_that_cannot_be_restored_block_the_rebuild(self):
         with mock.patch.object(registration.prettyoutput, 'LogErr'):

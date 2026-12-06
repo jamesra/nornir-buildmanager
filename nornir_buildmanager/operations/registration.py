@@ -234,9 +234,10 @@ def _RestoreManualOffsets(offsets_path: str, report_path: str, output_transform_
             nornir_imageregistration.settings.SaveMosaicOffsets(restored, offsets_path)
             message = (f"Manual offsets file {offsets_path} was missing; restored {len(restored)} offsets "
                        f"from {report_path}")
-            prettyoutput.LogErr(message)
+            # A successful restore is routine (e.g. a copied volume without the offsets file), not an error.
+            prettyoutput.Log(message)
             if Logger is not None:
-                Logger.warning(message)
+                Logger.info(message)
             return True
 
     if output_transform_node is None:
