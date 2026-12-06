@@ -20,6 +20,8 @@ import nornir_buildmanager.volumemanager.inputtransformhandler
 import nornir_imageregistration
 import nornir_imageregistration.files
 import nornir_shared.files
+from nornir_shared import prettyoutput
+
 from nornir_buildmanager.volumemanager.xcontainerelementwrapper import XContainerElementWrapper
 from nornir_buildmanager.volumemanager.xresourceelementwrapper import XResourceElementWrapper
 
@@ -375,6 +377,14 @@ def SyncValidationTimes(VolumeElement: volumemanager.VolumeNode | None = None,
     rebuilds. This stage updates ValidationTime to match the filesystem for
     nodes that use that check.
 
+    It does not change file timestamps, so checks that compare one file's mtime with
+    another's (Translate settings vs the translated mosaic, a ``.stos`` vs its input
+    images, pyramid tiles vs their inputs) still see the order a non-preserving copy
+    left. Copy volumes with ``cp -a`` or ``rsync -a`` to keep those.
+
+    Each node is reported on the console (the default log level hides info records),
+    followed by a count.
+
     :param VolumeElement: Root volume node to walk (linked children are loaded).
     :param dryrun: When True, report what would change but do not modify nodes.
     :return: *VolumeElement* if any nodes were (or would be) updated; otherwise None.
@@ -393,12 +403,19 @@ def SyncValidationTimes(VolumeElement: volumemanager.VolumeNode | None = None,
             continue
 
         updates += 1
+        node_path = getattr(node, 'FullPath', node.tag)
         if dryrun:
-            logger.info('Would sync ValidationTime for %s', getattr(node, 'FullPath', node.tag))
+            # prettyoutput prints to the console; logger.info alone is hidden at nornir-build's default WARN level.
+            prettyoutput.Log(f'Would sync ValidationTime for {node_path}', logger_name=logger.name)
             continue
 
         node.UpdateValidationTime()
-        logger.info('Synced ValidationTime for %s', getattr(node, 'FullPath', node.tag))
+        prettyoutput.Log(f'Synced ValidationTime for {node_path}', logger_name=logger.name)
+
+    verb = 'would be synced' if dryrun else 'synced'
+    prettyoutput.Log(f'SyncValidationTimes: ValidationTime {verb} on {updates} node(s). File-to-file timestamp '
+                     f'checks are not changed; copy volumes with cp -a or rsync -a to keep them.',
+                     logger_name=logger.name)
 
     if updates == 0 or dryrun:
         return None

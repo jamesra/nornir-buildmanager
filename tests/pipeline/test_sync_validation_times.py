@@ -8,6 +8,7 @@ import datetime
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import nornir_buildmanager.operations.migration as migration
 import nornir_buildmanager.volumemanager as volumemanager
@@ -136,6 +137,21 @@ class TestSyncValidationTimes(unittest.TestCase):
 
             second = migration.SyncValidationTimes(VolumeElement=volume)
             self.assertIsNone(second, "A volume already in sync should report no updates")
+
+    def test_dryrun_reports_each_node_and_a_count_on_the_console(self):
+        """nornir-build logs at WARN, so 'Would sync' lines logged at info never showed (tutorial copy, 2026-12-06)."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            _write_linked_volume(temp_dir)
+            volume = VolumeManager.Load(temp_dir)
+            level = _get_level_node(volume)
+
+            with mock.patch.object(migration.prettyoutput, 'Log') as printed:
+                migration.SyncValidationTimes(VolumeElement=volume, dryrun=True)
+
+            lines = [str(c.args[0]) for c in printed.call_args_list]
+            self.assertTrue(any(line.startswith('Would sync ValidationTime for') and level.FullPath in line
+                                for line in lines), lines)
+            self.assertIn('would be synced on', lines[-1])
 
     def test_missing_volume_node_returns_none(self):
         self.assertIsNone(migration.SyncValidationTimes())

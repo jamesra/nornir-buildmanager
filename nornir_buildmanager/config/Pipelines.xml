@@ -1871,7 +1871,7 @@
 
     <Pipeline Name="SyncValidationTimes"
               Help="Sync ValidationTime metadata to filesystem mtimes after a volume copy."
-              Description="Walks filesystem-backed volume nodes and realigns ValidationTime to current mtimes so copied volumes do not look modified and trigger unnecessary pyramid rebuilds."
+              Description="Walks filesystem-backed volume nodes and realigns ValidationTime to current mtimes so pyramid levels of a copied volume do not look modified since their last validation. It does not change file timestamps: checks that compare two files' mtimes (Translate settings vs the translated mosaic, a .stos vs its input images, pyramid tiles vs their inputs) still see the order the copy left, so copy volumes with cp -a or rsync -a."
               Epilog="Example: nornir-build SyncValidationTimes /data/volume">
         <Arguments>
             <Argument flag="-dryrun" action="store_true" dest="dryrun"
