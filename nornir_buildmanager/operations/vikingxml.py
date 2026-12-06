@@ -21,6 +21,7 @@ from nornir_imageregistration.files import *
 import nornir_shared.files
 from nornir_shared.files import RecurseSubdirectoriesGenerator
 import nornir_shared.prettyoutput as prettyoutput
+import xml.dom.minidom
 import xml.etree.ElementTree as ETree
 
 ECLIPSE = 'ECLIPSE' in os.environ
@@ -188,8 +189,11 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
     # Walk down to the path from the root directory, merging about.xml's as we go
     Url = RecursiveMergeAboutXML(path, OutputXMLFilename)
 
-    if not Host is None and len(Host) > 0:
-        OutputVolumeNode.attrib['host'] = Host
+    # -Host is the volume's URL and overrides the About.xml host. Applied to the written file: setting it on
+    # OutputVolumeNode here, after the write, never reached the .VikingXML (docs tutorial, 2026-12-06).
+    if Host is not None and len(Host) > 0:
+        SetVolumePath(OutputXMLFilename, Host)
+        Url = Host
 
     prettyoutput.Log("Launch string:")
     prettyoutput.Log(Url)
@@ -208,6 +212,14 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
         prettyoutput.LogErr(message)
         raise NornirUserException(message)
     return
+
+
+def SetVolumePath(volume_xml_path: str, url: str) -> None:
+    """Set the root Volume element's ``path`` (the URL Viking loads the volume from) in a written .VikingXML."""
+    volume_dom = xml.dom.minidom.parse(volume_xml_path)
+    volume_dom.documentElement.setAttribute('path', url)
+    with open(volume_xml_path, 'w', encoding='utf-8') as xml_file:
+        volume_dom.writexml(xml_file)
 
 
 def KeepExistingNames(existing_xml_path: str, OutputVolumeNode: ETree.Element) -> None:

@@ -275,6 +275,44 @@ def test_create_vikingxml_version_2_sections_wrapper() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def _create_with_host(temp_dir: str, host: str | None, about_host: str | None) -> ETree.Element:
+    """CreateVikingXML on a one-section volume in ``temp_dir/vol``; About.xml there when ``about_host`` is given."""
+    volume_dir = os.path.join(temp_dir, 'vol')
+    volume = VolumeNode.Create(Name="TestVolume", Path=volume_dir)
+    block = BlockNode.Create(Name="TEM", Path="TEM")
+    volume.append(block)
+    section = SectionNode.Create(1, "0001", "0001")
+    block.append(section)
+    os.makedirs(section.FullPath, exist_ok=True)
+    if about_host is not None:
+        with open(os.path.join(volume_dir, 'About.xml'), 'w', encoding='utf-8') as handle:
+            handle.write(f'<?xml version="1.0"?>\n<Volume host="{about_host}"/>\n')
+    vikingxml.CreateVikingXML(VolumeNode=volume, OutputFile="Test", Host=host)
+    return ETree.parse(os.path.join(volume_dir, "Test.VikingXML")).getroot()
+
+
+@pytest.mark.parametrize('about_host', [None, 'http://about.example/volumes'], ids=['no-about', 'about'])
+def test_create_vikingxml_host_sets_volume_path(about_host: str | None) -> None:
+    """-Host is the volume URL Viking loads from, with or without an About.xml (docs tutorial, 2026-12-06)."""
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        root = _create_with_host(temp_dir, 'http://tiles.example/RC2_4Square', about_host)
+        assert root.attrib.get('path') == 'http://tiles.example/RC2_4Square'
+        assert len(root.findall('Sections/Section')) == 1
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_create_vikingxml_path_from_about_xml_without_host() -> None:
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        root = _create_with_host(temp_dir, None, 'http://about.example/volumes')
+        # The About.xml host joined with the volume's path below it (none here).
+        assert root.attrib.get('path') == 'http://about.example/volumes/'
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 def test_parse_stos_returns_mappings_without_transform() -> None:
     """A StosMap pair with no transform in the group is reported, not silently dropped (RC1 2026-12-01)."""
     volume = _build_volume_with_stos_groups(['GroupA'])
