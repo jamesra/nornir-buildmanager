@@ -372,6 +372,18 @@ class XContainerElementWrapper(XResourceElementWrapper):
         if key is not None:
             self._removed_link_keys = self._removed_link_keys | {key}
 
+    def Clean(self, reason: str | None = None):
+        """Remove this container's directory and node; forget the VolumeData.xml signature once it is gone.
+
+        A stage that rebuilds a container (e.g. a Tileset after its mosaic changed) cleans it and adds the same
+        node back. Without a file there is nothing another process could have saved, so the next save must not
+        re-read the deleted VolumeData.xml to merge links (a false "Could not re-read" error).
+        """
+        result = super().Clean(reason=reason)
+        if not os.path.exists(os.path.join(self.FullPath, VOLUME_DATA_FILENAME)):
+            self._disk_signature = None
+        return result
+
     def _merge_links_saved_elsewhere(self, children: list[ElementTree.Element]) -> bool:
         """Add the ``*_Link`` children another process saved to this container's VolumeData.xml since we read it.
 
