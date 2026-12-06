@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 
@@ -10,6 +11,9 @@ from nornir_buildmanager.validation.stos_image_check import (
 )
 from nornir_buildmanager.volumemanager import *
 from nornir_shared import prettyoutput as prettyoutput
+
+#: Manual .stos paths already reported by StosGroupNode._WarnMisnamedManualTransforms in this process.
+_warned_misnamed_manual_transforms: set[str] = set()
 
 
 class StosGroupNode(XNamedContainerElementWrapped):
@@ -52,7 +56,8 @@ class StosGroupNode(XNamedContainerElementWrapped):
 
         Manual under the group that *owns* the product replaces Automatic/refine
         output for that pair (checksums must match after copy). Downstream groups
-        scale the group-root file into their ``Automatic/`` folder.
+        scale the group-root file into their ``Automatic/`` folder. A Manual file for the same section pair under
+        another name is not used; a warning names it and the expected name.
         """
 
         transform_filename = os.path.basename(InputTransformFullPath)
@@ -60,7 +65,39 @@ class StosGroupNode(XNamedContainerElementWrapped):
         if os.path.exists(ManualInputStosFullPath):
             return ManualInputStosFullPath
 
+        self._WarnMisnamedManualTransforms(transform_filename)
         return None
+
+    def _WarnMisnamedManualTransforms(self, expected_filename: str) -> None:
+        """Warn about ``Manual/<mapped>-<control>_*.stos`` files for this pair that are ignored because of their name.
+
+        Only the exact group-root basename is used as an override, so a hand fix saved under another channel or
+        filter name (e.g. left behind by a filter rename) is silently skipped. Files another transform of this
+        group uses under their own name are not reported. Each file is reported once per process.
+        """
+        pair_prefix, separator, _ = expected_filename.partition('_')
+        if not separator:
+            return
+        pair_prefix += '_'
+        try:
+            names = os.listdir(self.ManualInputDirectory)
+        except OSError:
+            return
+
+        candidates = [n for n in names
+                      if n != expected_filename and n.startswith(pair_prefix) and n.lower().endswith('.stos')]
+        if not candidates:
+            return
+
+        used_names = {os.path.basename(t.Path) for t in self.findall('SectionMappings/Transform') if t.Path}
+        logger = logging.getLogger(__name__ + '.PathToManualTransform')
+        for name in candidates:
+            ignored = os.path.join(self.ManualInputDirectory, name)
+            if name in used_names or ignored in _warned_misnamed_manual_transforms:
+                continue
+            _warned_misnamed_manual_transforms.add(ignored)
+            logger.warning('Manual override %s is ignored: StosGroup %s uses Manual/%s for section pair %s',
+                           ignored, self.Name, expected_filename, pair_prefix[:-1])
 
     @property
     def SectionMappings(self) -> Generator[SectionMappingsNode]:
