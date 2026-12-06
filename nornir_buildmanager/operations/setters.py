@@ -7,9 +7,11 @@ Created on Feb 25, 2014
 import logging
 import math
 
+import nornir_shared.prettyoutput
+from nornir_imageregistration import noise_crush
+
 import nornir_buildmanager
 import nornir_buildmanager.volumemanager
-import nornir_shared.prettyoutput
 
 
 def SetFilterLock(Node, Locked, **kwargs):
@@ -98,12 +100,40 @@ def SetContrastRange(HistogramElement, MinValue, MaxValue, GammaValue, **kwargs)
     if not math.isnan(GammaValue):
         AutoLevelHint.UserRequestedGamma = GammaValue
 
-    SetFilterLock(AutoLevelHint, False)
-
     logger.info(
         "Set contrast min: %s max: %s, gamma: %s on %s" % (minStr, maxStr, gammaStr, HistogramElement.Parent.FullPath))
 
-    return HistogramElement.Parent
+    yield HistogramElement.Parent
+
+    # AdjustContrast skips a locked output filter, so unlock the filters built from this histogram for the new values
+    # to take effect. The input filter's own lock is left alone.
+    channel_node = HistogramElement.Parent.Parent
+    for filter_node in _FiltersBuiltFromHistogram(HistogramElement):
+        filter_node.Locked = False
+        logger.info(f"Unlocked {filter_node.FullPath} so AdjustContrast applies the new contrast")
+        yield channel_node
+
+
+def _FiltersBuiltFromHistogram(HistogramElement) -> list[nornir_buildmanager.volumemanager.FilterNode]:
+    """Locked filters of the histogram's channel whose contrast was computed from it (their ``HistogramChecksum``)."""
+    checksum = HistogramElement.Checksum
+    channel_node = HistogramElement.Parent.Parent
+    if not checksum or channel_node is None:
+        return []
+
+    return [f for f in channel_node.Filters if f.Locked and f.attrib.get('HistogramChecksum') == checksum]
+
+
+def RefuseCrushedContrast(FilterNode, **kwargs) -> None:
+    """Fail SetContrast on a crushed filter: its display range lives in the code histogram, not a Histogram node."""
+    if noise_crush.CrushParams.from_attributes(FilterNode.attrib) is None:
+        return
+
+    raise nornir_buildmanager.NornirUserException(
+        f"SetContrast does not apply to the crushed filter {FilterNode.FullPath}: crushed filters have no Histogram "
+        "to hold contrast values. Set its display range with: nornir-build ComputeCodeHistograms <volume> "
+        f"-Sections <sections> -Filters {FilterNode.Name} -Min <low fraction> -Max <high fraction> -Force "
+        "(-Min/-Max are cumulative fractions of the code histogram, e.g. 0.0001 and 0.9999, not intensities).")
 
 
 def PrintContrast(FilterElement, **kwargs):

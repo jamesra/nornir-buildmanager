@@ -697,10 +697,14 @@
                 <RequireMatch Attribute="Name" RegEx="#ChannelRegEx"/>
                 <Iterate VariableName="FilterNode" XPath="Filter">
                     <RequireMatch Attribute="Name" RegEx="#FilterRegEx"/>
-                    <Select VariableName="HistogramNode" XPath="Histogram"/>
-                    <PythonCall Function="setters.SetContrastRange"
-                                HistogramElement="#HistogramNode" MinValue="#MinValue" MaxValue="#MaxValue"
-                                GammaValue="#GammaValue"/>
+                    <PythonCall Function="setters.RefuseCrushedContrast" FilterNode="#FilterNode"/>
+                    <!-- AdjustContrast reads the histogram built from its input transform (Histogram stage, e.g.
+                         _Thr10.0), not the import's RawDataHistogram, which records the import's own cutoffs -->
+                    <Iterate VariableName="HistogramNode" XPath="Histogram[@InputTransformType]" Validate="False">
+                        <PythonCall Function="setters.SetContrastRange"
+                                    HistogramElement="#HistogramNode" MinValue="#MinValue" MaxValue="#MaxValue"
+                                    GammaValue="#GammaValue"/>
+                    </Iterate>
                 </Iterate>
             </Iterate>
         </Iterate>
