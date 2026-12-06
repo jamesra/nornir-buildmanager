@@ -576,7 +576,7 @@
 
     <Pipeline Name="AdjustAssembledContrast"
               Help="Creates a filter of 8-bit images from the assembled images of a crushed filter, mapped linearly over the filter's display range (CrushDisplayMin/Max, set at import).  The output has assembled images only, no tiles."
-              Epilog="Example: nornir-build /data/volume AdjustAssembledContrast -InputFilter Quantized -OutputFilter Leveled -Downsample 8,16,32 -Channels TEM">
+              Epilog="Example: nornir-build AdjustAssembledContrast /data/volume -InputFilter Quantized -OutputFilter Leveled -Downsample 8,16,32 -Channels TEM">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
@@ -731,7 +731,7 @@
 
 
     <Pipeline Name="SetFilterLock"
-              Help="Toggle the locked flag for a filter.  Locked filters will not have images recalculated.">
+              Help="Set the locked flag on filters.  Locked filters will not have images recalculated.">
         <Arguments>
             <Argument flag="-Locked" dest="Locked" type="int"
                       help="Lock value, 0 = unlocked, 1 = locked" required="True"/>
@@ -761,7 +761,7 @@
     </Pipeline>
 
     <Pipeline Name="SetTransformLock"
-              Help="Toggle the locked flag for a filter.  Locked filters will not have images recalculated.">
+              Help="Set the locked flag on transforms.  Locked transforms are not recalculated.">
         <Arguments>
             <Argument flag="-Locked" dest="Locked" type="int"
                       help="Lock value, 0 = unlocked, 1 = locked" required="True"/>
@@ -1266,7 +1266,7 @@
 
     <Pipeline Name="BuildTilePyramids"
               Help="Build missing tile pyramid levels by shrinking the next more detailed level on disk. Restores the standalone step removed in f91b711; Assemble also builds a level that has no tiles."
-              Epilog="Example: nornir-build /data/volume BuildTilePyramids -Channels TEM -Filters Raw8 -Downsample 16,32 -Sections 65-67">
+              Epilog="Example: nornir-build BuildTilePyramids /data/volume -Channels TEM -Filters Raw8 -Downsample 16,32 -Sections 65-67">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
@@ -1295,7 +1295,7 @@
 
     <Pipeline Name="StampCrushMetadata"
               Help="Add the nornir_crush PNG metadata to crushed filters' tile-pyramid tiles that lack it, without changing pixels. Repairs levels built before pyramid levels carried it."
-              Epilog="Example: nornir-build /data/volume StampCrushMetadata -Channels TEM -Filters Quantized -Sections 65-67">
+              Epilog="Example: nornir-build StampCrushMetadata /data/volume -Channels TEM -Filters Quantized -Sections 65-67">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
@@ -1322,7 +1322,7 @@
     <Pipeline Name="TileGains"
               Help="Per-tile brightness gains from the overlaps of a mosaic (beam drift, the white stripe of a resumed capture pass)."
               Description="Solves one gain per tile from the brightness ratios of overlapping tile strips (robust least squares with edge-shading constants and a weak capture-order prior). Each crushed tile carries its gain in its own nornir_crush chunk (gain, effective_step and effective_offset, next to the crush step) at every pyramid level, written without changing pixels; the filter records TileGainsSource / TileGainsChecksum. Legacy filters' tiles have no chunk: their gains are only logged. Run on Stage after import, or on a translated or grid mosaic after alignment."
-              Epilog="Example: nornir-build /data/volume TileGains -Channels TEM -Filters Quantized -InputTransform Stage -Downsample 4 -Sections 1140">
+              Epilog="Example: nornir-build TileGains /data/volume -Channels TEM -Filters Quantized -InputTransform Stage -Downsample 4 -Sections 1140">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
@@ -1356,7 +1356,7 @@
     <Pipeline Name="ComputeCodeHistograms"
               Help="Record the code histogram and display range of crushed filters that were imported without them."
               Description="Sums the code histogram of every level-1 tile of a crushed filter and stores it as a CodeHistogram child with CrushDisplayMin/Max at the cumulative -Min/-Max fractions, as the importers do. CreateVikingXML then exports it for Viking's contrast page. Filters that already have a histogram are skipped unless -Force. Legacy filters are skipped."
-              Epilog="Example: nornir-build /data/volume ComputeCodeHistograms -Channels TEM -Filters Quantized -Sections 1-343">
+              Epilog="Example: nornir-build ComputeCodeHistograms /data/volume -Channels TEM -Filters Quantized -Sections 1-343">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
