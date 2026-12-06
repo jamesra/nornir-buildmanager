@@ -4021,13 +4021,24 @@ def tileset_final_downsample(width: float, height: float, tile_width: int, tile_
     return max(1, math.ceil(short_side))
 
 
+def _set_lineage_complete(level_node: Any, complete: bool) -> None:
+    """Set or clear a tileset level's LineageComplete mark, flagging the level so the next save writes it."""
+    if complete:
+        changed = level_node.attrib.get(LINEAGE_COMPLETE_ATTRIB) != '1'
+        level_node.attrib[LINEAGE_COMPLETE_ATTRIB] = '1'
+    else:
+        changed = level_node.attrib.pop(LINEAGE_COMPLETE_ATTRIB, None) is not None
+    if changed:
+        crushlevels.mark_attributes_changed(level_node)
+
+
 def _build_rescaled_tileset_level(source_level, dest_level, source_grid: tuple[int, int],
                                   dest_grid: tuple[int, int], tile_dim: tuple[int, int], file_prefix: str,
                                   file_postfix: str, temp_input_dir: str | None,
                                   memory_inputs: tileset_functions.TileMemoryCache | None,
                                   Logger: logging.Logger,
-                                  crush_params: noise_crush.CrushParams | None = None) -> None:
-    """Build *dest_level* by resampling all of *source_level* by source / dest downsample.
+                                  crush_params: noise_crush.CrushParams | None = None) -> bool:
+    """Build *dest_level* by resampling all of *source_level* by source / dest downsample; False when it had no tiles.
 
     For the coarsest level, whose downsample need not be twice the finer one's, so the 2x2-parent
     rule of :func:`BuildTilesetLevelWithPillow` does not apply. That level's downsample is under twice
@@ -4076,7 +4087,7 @@ def _build_rescaled_tileset_level(source_level, dest_level, source_grid: tuple[i
     if composite is None:
         Logger.warning("Tileset level %s not built: level %s has no tiles", dest_level.Downsample,
                        source_level.FullPath)
-        return
+        return False
 
     # Resample over an exact box, so a pixel maps by exactly the downsample ratio, not by rounded sizes.
     scale = float(source_level.Downsample) / float(dest_level.Downsample)
@@ -4115,6 +4126,7 @@ def _build_rescaled_tileset_level(source_level, dest_level, source_grid: tuple[i
                 tile_image.save(encoded, format='PNG', optimize=True)
             name = nornir_buildmanager.templates.Current.GridTileName(file_prefix, ix, iy, file_postfix)
             tileset_functions.copy_tile_to_destination(encoded.getvalue(), os.path.join(dest_level.FullPath, name))
+    return True
 
 
 def _build_final_tileset_level(tile_set_node, source_level, final_downsample: int, finest_grid: tuple[int, int],
@@ -4145,11 +4157,13 @@ def _build_final_tileset_level(tile_set_node, source_level, final_downsample: in
     level.GridDimY = grid[0]
     yield tile_set_node
     level_crush = crushlevels.level_params(filter_node, final_downsample)
-    _build_rescaled_tileset_level(
+    built = _build_rescaled_tileset_level(
         source_level, level, (int(source_level.GridDimY), int(source_level.GridDimX)), grid,
         (tile_set_node.TileYDim, tile_set_node.TileXDim), tile_set_node.FilePrefix, tile_set_node.FilePostfix,
         temp_input_dir, memory_inputs, Logger, crush_params=level_crush)
-    if level_crush is not None:
+    # Every tile of the grid was written from the whole finer level
+    _set_lineage_complete(level, built)
+    if built and level_crush is not None:
         crushlevels.record_level(level, level_crush)
     yield tile_set_node
     prettyoutput.Log(f"\nTileset level {final_downsample} completed")
@@ -4290,7 +4304,7 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
                 Logger.warning("Tileset level %s is missing %d of its tiles; rebuilding it: %s",
                                NextLevelNode.Downsample, len(missing_parents), NextLevelNode.FullPath)
             else:
-                NextLevelNode.attrib[LINEAGE_COMPLETE_ATTRIB] = '1'
+                _set_lineage_complete(NextLevelNode, True)
                 yield tile_set_node
         if not Valid:
             temp_level_paths.append(output_temp_dir)
@@ -4306,7 +4320,7 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
                 memory_outputs = tileset_functions.TileMemoryCache()
 
             # XMLOutput = os.path.join(NextLevelNode, os.path.basename(XmlFilePath))
-            NextLevelNode.attrib.pop(LINEAGE_COMPLETE_ATTRIB, None)
+            _set_lineage_complete(NextLevelNode, False)
             missing_after_build = BuildTilesetLevelWithPillow(MinResolutionLevel.FullPath, NextLevelNode.FullPath,
                                         DestGridDimensions=(newYDim, newXDim),
                                         TileDim=(tile_set_node.TileYDim, tile_set_node.TileXDim),
@@ -4321,8 +4335,7 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
             if memory_inputs is not None:
                 memory_inputs.clear()  # Whatever the level did not consume is not needed again
             memory_inputs = memory_outputs
-            if not missing_after_build:
-                NextLevelNode.attrib[LINEAGE_COMPLETE_ATTRIB] = '1'
+            _set_lineage_complete(NextLevelNode, not missing_after_build)
             level_params = crushlevels.level_params(filter_node, NextLevelNode.Downsample)
             if level_params is not None:
                 crushlevels.record_level(NextLevelNode, level_params)

@@ -198,8 +198,10 @@ class TilesetNode(XContainerElementWrapper, PyramidLevelHandler, InputTransformH
                                        'Y': '*',
                                        'postfix': FilePostfix})
 
-        # Start with the middle because it is more likely to have a match earlier
-        TestIndicies = list(range(GridYDim // 2, GridYDim))
+        # Start with the middle because it is more likely to have a match earlier. GridYDim is the last row's index:
+        # without + 1 the last row was never checked, so a one-row level (1x1, 1xN) was never valid and rebuilt on
+        # every run.
+        TestIndicies = list(range(GridYDim // 2, GridYDim + 1))
         TestIndicies.extend(list(range((GridYDim // 2) - 1, -1, -1)))
         for iY in TestIndicies:
             # MatchString = os.path.join(OutputDir, FilePrefix +

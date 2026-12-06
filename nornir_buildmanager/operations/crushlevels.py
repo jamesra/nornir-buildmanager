@@ -79,6 +79,17 @@ def _format(value: float) -> str:
     return repr(float(value))
 
 
+def mark_attributes_changed(node: Any) -> None:
+    """
+    Flag a metadata node whose ``attrib`` was written directly, so the next save writes it.
+
+    ``node.attrib[...] = ...`` bypasses the node's change flag; without this the save after it skips the node's
+    VolumeData.xml (and VolumeData.db). Nodes without the flag (plain elements, test stand-ins) are left alone.
+    """
+    if hasattr(type(node), 'AttributesChanged'):
+        node.AttributesChanged = True
+
+
 def level_is_current(level_node: Any, filter_node: Any) -> bool:
     """
     True when a ``<Level>`` of a pyramid or tileset holds the quantization the rule gives it.
@@ -106,6 +117,8 @@ def record_level(level_node: Any, params: CrushParams) -> bool:
         if level_node.attrib.get(name) != text:
             level_node.attrib[name] = text
             changed = True
+    if changed:
+        mark_attributes_changed(level_node)
     return changed
 
 
@@ -125,9 +138,11 @@ def update_rule(container_node: Any, filter_node: Any, levels: Iterable[Any]) ->
     had = has_rule(container_node)
     if current and not had:
         container_node.attrib[noise_crush.LEVEL_RULE_ATTRIB] = str(noise_crush.LEVEL_RULE)
+        mark_attributes_changed(container_node)
         return True
     if not current and noise_crush.LEVEL_RULE_ATTRIB in container_node.attrib:
         del container_node.attrib[noise_crush.LEVEL_RULE_ATTRIB]
+        mark_attributes_changed(container_node)
         return True
     return False
 
