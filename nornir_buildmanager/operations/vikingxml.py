@@ -175,6 +175,7 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
     ParseSections(InputVolumeNode, OutputVolumeNode)
 
     KeepExistingNames(OutputXMLFilename, OutputVolumeNode)
+    previous_path = ExistingVolumePath(OutputXMLFilename)
 
     RemoveDuplicateScaleEntries(OutputVolumeNode, units_of_measure, units_per_pixel)
 
@@ -194,13 +195,17 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
     if Host is not None and len(Host) > 0:
         SetVolumePath(OutputXMLFilename, Host)
         Url = Host
+    elif not Url and previous_path:
+        # Neither -Host nor an About.xml host: keep the path the previous export had, so a rebuild (e.g. a TEMAlign
+        # re-run without -Host) does not drop the URL set by an earlier CreateVikingXML -Host (docs tutorial, 2026-12-06).
+        SetVolumePath(OutputXMLFilename, previous_path)
+        Url = previous_path
 
-    prettyoutput.Log("Launch string:")
-    prettyoutput.Log(Url)
-    finalUrl = url_join(Url, OutputFile)
-    vikingUrl = "http://connectomes.utah.edu/Software/Viking4/viking.application?" + finalUrl
-
-    prettyoutput.Log(vikingUrl)
+    if Url:
+        prettyoutput.Log(f"Volume URL for Viking: {url_join(Url, OutputFile)}")
+    else:
+        prettyoutput.Log(f"{OutputXMLFilename} has no volume path: pass -Host <volume URL> or put an About.xml with a host "
+                         "in the volume folder or a parent")
 
     if missing_stos:
         # The file is written so Viking still opens, but those sections are not registered into the volume.
@@ -212,6 +217,16 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
         prettyoutput.LogErr(message)
         raise NornirUserException(message)
     return
+
+
+def ExistingVolumePath(volume_xml_path: str) -> str | None:
+    """The root Volume element's ``path`` in an existing .VikingXML, or None (no file, unreadable, or no path)."""
+    if not os.path.exists(volume_xml_path):
+        return None
+    try:
+        return ETree.parse(volume_xml_path).getroot().attrib.get('path') or None
+    except (ETree.ParseError, OSError):
+        return None  # KeepExistingNames already reported it
 
 
 def SetVolumePath(volume_xml_path: str, url: str) -> None:

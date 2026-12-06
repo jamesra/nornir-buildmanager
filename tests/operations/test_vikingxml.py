@@ -313,6 +313,26 @@ def test_create_vikingxml_path_from_about_xml_without_host() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def test_a_rebuild_without_host_keeps_the_previous_path() -> None:
+    """A TEMAlign re-run (no -Host, no About.xml) keeps the path an earlier CreateVikingXML -Host wrote (docs
+    tutorial, 2026-12-06); a later -Host still replaces it."""
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        _create_with_host(temp_dir, 'http://tiles.example/RC2_4Square', None)
+        assert _create_with_host(temp_dir, None, None).attrib.get('path') == 'http://tiles.example/RC2_4Square'
+        assert _create_with_host(temp_dir, 'http://new.example/v', None).attrib.get('path') == 'http://new.example/v'
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_without_host_or_about_xml_there_is_no_path() -> None:
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        assert 'path' not in _create_with_host(temp_dir, None, None).attrib
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 def test_parse_stos_returns_mappings_without_transform() -> None:
     """A StosMap pair with no transform in the group is reported, not silently dropped (RC1 2026-12-01)."""
     volume = _build_volume_with_stos_groups(['GroupA'])
