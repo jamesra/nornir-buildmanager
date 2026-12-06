@@ -5,7 +5,7 @@ nornir-build %1 ShadeCorrect -Channels "(?!(DAPI$)|(TEM$)|(SEM$))" -Filters Raw8
 title ShadeCorrect Darkfield
 #nornir-build %1 ShadeCorrect -Channels "([D|d]api)" -Filters Raw8 -OutputFilter ShadingCorrected -Correction darkfield
 title Prune
-nornir-build %1 Prune -Channels "(?!(DAPI$)|(TEM$)|(SEM$))" -InputFilter ShadingCorrected -Downsample 2 -Threshold 1.0
+nornir-build %1 Prune -Channels "(?!(DAPI$)|(TEM$)|(SEM$))" -InputFilter ShadingCorrected -Downsample 2 -DefaultThreshold 1.0
 title Histogram
 nornir-build %1 Histogram -Channels "(?!(DAPI$)|(TEM$)|(SEM$))" -Filters ShadingCorrected -InputTransform Prune -Downsample 2
 title AdjustContrast 

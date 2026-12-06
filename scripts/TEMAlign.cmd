@@ -1,7 +1,7 @@
 title CreateBlobFilter
 nornir-build %1 CreateBlobFilter -Channels TEM -InputFilter Leveled -Levels 16,32,64 -OutputFilter Blob -Radius 9 -Median 7 -Max 3
 title AlignSections
-nornir-build %1 AlignSections -NumAdjacentSections 1 -Filters Blob -UseMasks -Downsample 64 -Channels TEM 
+nornir-build %1 AlignSections -NumAdjacentSections 1 -Filters Blob -Downsample 64 -Channels TEM 
 title AssembleStosOverlays
 nornir-build %1 AssembleStosOverlays -StosGroup StosBrute -Downsample 64 -StosMap PotentialRegistrationChain
 title SelectBestRegistrationChain

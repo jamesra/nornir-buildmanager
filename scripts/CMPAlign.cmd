@@ -3,7 +3,7 @@ nornir-build %1 Assemble -Filters LeveledShadingCorrected -Downsample 2 -NoInter
 title CreateBlobFilter
 nornir-build %1 CreateBlobFilter -InputFilter LeveledShadingCorrected -OutputFilter Blob -Levels 2,4,8 -Radius 7 -Median 5 -Max 3
 title AlignSections
-nornir-build %1 AlignSections -Downsample 8 -Filters Blob -OutputStosMap PotentialRegistrationChain -UseMasks
+nornir-build %1 AlignSections -Downsample 8 -Filters Blob -OutputStosMap PotentialRegistrationChain
 title AssembleStosOverlays
 nornir-build %1 AssembleStosOverlays  -StosGroup StosBrute -Downsample 8 -StosMap PotentialRegistrationChain
 title SelectBestRegistrationChain
@@ -19,6 +19,6 @@ nornir-build %1 ScaleVolumeTransforms -InputGroup SliceToVolume -InputDownsample
 title MosaicToVolume
 nornir-build %1 MosaicToVolume -InputTransform Grid -OutputTransform ChannelToVolume
 title Assemble
-nornir-build %1 Assemble -ChannelPrefix Registered_ -Filter ShadingCorrected -Downsample 1 -NoInterlace -Transform ChannelToVolume -Channels (?!Registered)
+nornir-build %1 Assemble -ChannelPrefix Registered_ -Filters ShadingCorrected -Downsample 1 -NoInterlace -Transform ChannelToVolume -Channels (?!Registered)
 title ExportImages
 nornir-build %1 ExportImages -Channels Registered -Filters ShadingCorrected -Downsample 1 -Output %1_Registered
