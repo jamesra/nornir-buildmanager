@@ -1618,8 +1618,6 @@
         </Iterate>
     </Pipeline>
 
-    -->
-
     <Pipeline Name="CreateVikingXML" Help="Create a vikingxml file for use in Viking" Description="Exports volume metadata and image references into a VikingXML manifest for Viking clients." Epilog="Example: nornir-build CreateVikingXML /data/volume -OutputFile MyVolume -StosMap FinalStosMap -StosGroup Grid32 -StosGroup SliceToVolume1">
         <Arguments>
             <Argument flag="-StosGroup" dest="StosGroup" action="append"
@@ -1753,7 +1751,7 @@
     </Pipeline>
 
     <Pipeline Name="AddToStosMap"
-              Help="List all SliceToSlice mappings within a stos map">
+              Help="Add a control-to-mapped section pair to a stos map, then list the control section's mappings">
         <Arguments>
             <Argument flag="-Block" default="TEM" dest="BlockName" type="str"
                       help="Block to create the StosGroup within" required="False"/>
@@ -1774,7 +1772,7 @@
     </Pipeline>
 
     <Pipeline Name="RemoveFromStosMap"
-              Help="List all SliceToSlice mappings within a stos map">
+              Help="Remove a control-to-mapped section pair from a stos map, then list the control section's mappings">
         <Arguments>
             <Argument flag="-Block" default="TEM" dest="BlockName" type="str"
                       help="Block to create the StosGroup within" required="False"/>
