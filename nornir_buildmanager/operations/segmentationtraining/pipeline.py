@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import nornir_pools
 from nornir_imageregistration.pillow_helpers import load_image_array
@@ -134,6 +134,11 @@ from nornir_buildmanager.operations.segmentationtraining.stitch import (
     stitch_job_for_plan,
     sweep_stitch_jobs,
 )
+
+if TYPE_CHECKING:
+    from nornir_buildmanager.operations.segmentationtraining.remote_tiles import (
+        RemoteVolume,
+    )
 
 _logger = logging.getLogger(__name__)
 
@@ -509,6 +514,7 @@ def ExportRemoteSections(
     if wanted is not None:
         wanted_set = set(wanted)
         candidates = [z for z in candidates if z in wanted_set]
+    check_remote_filters_have_tilesets(volume, channels=str(Channels), filters=str(Filters), sections=candidates)
     channel_pattern, filter_pattern = re.compile(str(Channels)), re.compile(str(Filters))
     for z in sorted(set(candidates)):
         matches = [
@@ -1582,6 +1588,134 @@ def _missing_tileset(message: str, fail_missing: bool) -> None:
     if fail_missing:
         raise NornirUserException(message)
     prettyoutput.Log(message)
+
+
+def _wrong_filter_message(z: int, channel: str, wanted: str, with_tileset: Iterable[str]) -> str:
+    """The error for a ``-Filters`` with no Tileset in section ``z`` where other filters of ``channel`` have one."""
+    names = sorted(set(with_tileset))
+    advice = names[0] if len(names) == 1 else "one of " + ", ".join(names)
+    return (
+        f"No Tileset on filter {channel}/{wanted} in section {z}; "
+        f"filters with a Tileset: {', '.join(names)}. Pass -Filters {advice}."
+    )
+
+
+def _name_matcher(pattern: str) -> Callable[[str], bool]:
+    """Match a name the way the pipeline's ``RequireMatch`` does: ``*`` matches all, else ``re.match``."""
+    text = str(pattern)
+    if text == "*":
+        return lambda _name: True
+    compiled = re.compile(text)
+    return lambda name: compiled.match(name) is not None
+
+
+def check_local_filters_have_tilesets(
+    volume_node: Any,
+    *,
+    channels: str,
+    filters: str,
+    sections: Iterable[int] | None,
+) -> None:
+    """Refuse a ``-Filters`` that has no Tileset in a section where another filter of the same channel has one.
+
+    Without it, ``-Filters Leveled`` on a ``TEMBuildQuantized`` volume (Viking tiles only under ``Quantized``)
+    skips every section and exports nothing. A section where no filter of the channel has a Tileset is unbuilt,
+    not a wrong flag: it passes here, and ``_resolve_tileset`` skips it later (or raises under
+    ``-FailMissingTileset``). Raises ``NornirUserException`` at the first wrong section.
+    """
+    if volume_node is None or not hasattr(volume_node, "findall"):
+        return
+    wanted = None if sections is None else sorted({int(z) for z in sections})
+    channel_matches, filter_matches = _name_matcher(channels), _name_matcher(filters)
+    for block in volume_node.findall("Block"):
+        section_nodes = block.Sections if wanted is None else block.IterSectionsByNumber(wanted)
+        for section in section_nodes:
+            for channel in section.findall("Channel"):
+                channel_name = str(channel.Name)
+                if not channel_matches(channel_name):
+                    continue
+                matched: list[str] = []
+                with_tileset: list[str] = []
+                for filter_node in channel.findall("Filter"):
+                    filter_name = str(filter_node.Name)
+                    has_tileset = filter_node.Tileset is not None
+                    if filter_matches(filter_name):
+                        if has_tileset:
+                            break
+                        matched.append(filter_name)
+                    elif has_tileset:
+                        with_tileset.append(filter_name)
+                else:
+                    if matched and with_tileset:
+                        raise NornirUserException(
+                            _wrong_filter_message(
+                                int(section.Number), channel_name, ", ".join(matched), with_tileset
+                            )
+                        )
+
+
+def check_remote_filters_have_tilesets(
+    volume: RemoteVolume,
+    *,
+    channels: str,
+    filters: str,
+    sections: Iterable[int],
+) -> None:
+    """Refuse a ``-Filters`` that matches no VikingXML tileset in a section that has tilesets of the same channel.
+
+    The remote counterpart of :func:`check_local_filters_have_tilesets`. A section with no tileset of the channel
+    is unbuilt and passes; ``ExportRemoteSections`` logs and skips it.
+    """
+    channel_matches, filter_matches = _name_matcher(channels), _name_matcher(filters)
+    for z in sorted(set(sections)):
+        same_channel = [item for item in volume.tilesets.get(z, ()) if channel_matches(item.channel)]
+        if not same_channel or any(filter_matches(item.filter) for item in same_channel):
+            continue
+        channel = min(item.channel for item in same_channel)
+        raise NornirUserException(
+            _wrong_filter_message(
+                z, channel, str(filters), [item.filter for item in same_channel if item.channel == channel]
+            )
+        )
+
+
+def check_export_filters(
+    VolumeNode: Any = None,
+    VikingXML: str | None = None,
+    TileHost: str | None = None,
+    Sections: list[int] | str | None = None,
+    Channels: str = "TEM",
+    Filters: str = "Leveled",
+    Cleanup: bool = False,
+    http_get: Any = None,
+    **kwargs: Any,
+) -> None:
+    """Up-front check, run by ``CheckTrainingSet``: refuse a ``-Filters`` that would skip sections that have tiles.
+
+    Checks the local volume's selected sections and, with ``-VikingXML``, the remote volume's, before the
+    ingest and any export. ``-Cleanup`` stitches nothing and is not checked. Writes nothing.
+    """
+    del kwargs
+    if Cleanup:
+        return
+    wanted = _as_int_list(Sections)
+    check_local_filters_have_tilesets(VolumeNode, channels=str(Channels), filters=str(Filters), sections=wanted)
+    source = _empty_to_none(VikingXML)
+    if source is None:
+        return
+    from nornir_buildmanager.operations.segmentationtraining.remote_tiles import (
+        load_viking_xml,
+    )
+
+    try:
+        volume = load_viking_xml(str(source), host=_empty_to_none(TileHost), http_get=http_get)
+    except (OSError, ValueError) as exc:
+        raise NornirUserException(f"ExportTrainingData -VikingXML {source}: {exc}") from exc
+    remote_sections = volume.sections()
+    if wanted is not None:
+        wanted_set = set(wanted)
+        remote_sections = [z for z in remote_sections if z in wanted_set]
+    check_remote_filters_have_tilesets(volume, channels=str(Channels), filters=str(Filters), sections=remote_sections)
 
 
 def _level_mtime(level: Any) -> float | None:

@@ -247,9 +247,16 @@ def _plan_from_arguments(**kwargs: Any) -> dict[str, Any] | None:
 def CheckTrainingSet(**kwargs: Any) -> None:
     """Pipeline entry, first step of ExportTrainingData: refuse a bad ``-SetVersion`` or changed rules before any export.
 
-    Writes nothing. Returns None.
+    Also refuses a ``-Filters`` that has no Tileset in sections where another filter of the channel has one
+    (``pipeline.check_export_filters``). Writes nothing. Returns None.
     """
     _plan_from_arguments(**kwargs)
+    # Imported here: the sidecar helpers must not load the export pipeline (see the package __init__).
+    from nornir_buildmanager.operations.segmentationtraining.pipeline import (
+        check_export_filters,
+    )
+
+    check_export_filters(**kwargs)
 
 
 def WriteTrainingSetInfo(**kwargs: Any) -> None:

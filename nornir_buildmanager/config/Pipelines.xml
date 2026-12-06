@@ -2672,6 +2672,8 @@
                     OData="#OData"
                     Geometries="#Geometries"
                     VikingXML="#VikingXML"
+                    TileHost="#TileHost"
+                    Sections="#Sections"
                     ODataFilter="#ODataFilter"
                     StructureTypeId="#StructureTypeId"
                     Channels="#Channels"
