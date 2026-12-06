@@ -12,9 +12,11 @@
 #   ./TEMImport.sh /data/idoc /storage4/MyVolume
 #   IMPORT_DIR=/data/idoc VOLUME_DIR=/storage4/MyVolume ./TEMImport.sh
 #   ./TEMImport.sh /data/idoc /storage4/MyVolume -no-delete
+#   ./TEMImport.sh /data/idoc /storage4/MyVolume -NoCrush -CameraBpp 14 -Sections 1-10
 #
-# Arguments after the import and volume folders are passed to nornir-build as
-# global options (e.g. -no-delete).
+# Arguments after the import and volume folders: nornir-build global options (-debug, -verbose,
+# -lowpriority/-lp, -no-delete, -computational_library, -start-at, -stop-after) go to nornir-build;
+# everything else (-NoCrush, -CrushK, -CameraBpp, -Sections, ...) goes to ImportIDoc.
 #
 # Environment (optional overrides; defaults match launch configs):
 #   NORNIR_HEADLESS, PYTHONUNBUFFERED, NORNIR_MQTT_* ,
@@ -27,7 +29,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_nornir_tem_common.sh"
 
 # First two arguments are the import and volume folders unless they are options;
-# the rest are global nornir-build options (e.g. -start-at 2).
+# the rest are split below into nornir-build global options and ImportIDoc options.
 IMPORT_DIR="${IMPORT_DIR:-}"
 VOLUME_DIR="${VOLUME_DIR:-}"
 if [[ $# -gt 0 && "$1" != -* ]]; then
@@ -54,6 +56,31 @@ fi
 require_existing_dir "import folder" "$IMPORT_DIR"
 mkdir -p "$VOLUME_DIR"
 
+# nornir-build's own flags (build.py _ROOT_FLAGS_NO_VALUE / _ROOT_FLAGS_WITH_VALUE) must come before the volume;
+# ImportIDoc's options (-NoCrush, -CrushK, -Sections, ...) must come after it, or nornir-build rejects them.
+GLOBAL_OPTS=()
+IMPORT_OPTS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -debug|-verbose|-lowpriority|-lp|-no-delete)
+      GLOBAL_OPTS+=("$1")
+      shift
+      ;;
+    -computational_library|-start-at|-stop-after)
+      GLOBAL_OPTS+=("$1")
+      shift
+      if [[ $# -gt 0 ]]; then
+        GLOBAL_OPTS+=("$1")
+        shift
+      fi
+      ;;
+    *)
+      IMPORT_OPTS+=("$1")
+      shift
+      ;;
+  esac
+done
+
 PYTHON="$(resolve_python)"
 COMP_LIB="${NORNIR_COMPUTATIONAL_LIBRARY:-$(default_computational_library "$PYTHON")}"
 export_nornir_tem_env
@@ -62,12 +89,13 @@ echo "Import folder : $IMPORT_DIR"
 echo "Volume folder : $VOLUME_DIR"
 echo "Python        : $PYTHON"
 echo "Compute lib   : $COMP_LIB"
-echo "Options       : ${*:-(none)}"
+echo "Options       : ${GLOBAL_OPTS[*]:-(none)}"
+echo "Import options: ${IMPORT_OPTS[*]:-(none)}"
 echo
 
 # ImportDir is a positional argparse arg — pass the path alone (not ImportDir=...).
 # Use -m nornir_buildmanager (not .build) to avoid runpy RuntimeWarning from package __init__ importing build.
 exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
-  -debug -computational_library "$COMP_LIB" "$@" \
+  -debug -computational_library "$COMP_LIB" ${GLOBAL_OPTS[@]+"${GLOBAL_OPTS[@]}"} \
   "$VOLUME_DIR" \
-  ImportIDoc "${IMPORT_DIR}"
+  ImportIDoc "${IMPORT_DIR}" ${IMPORT_OPTS[@]+"${IMPORT_OPTS[@]}"}
