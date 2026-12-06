@@ -511,10 +511,12 @@ def test_a_layout_without_a_table_loads_tiles_as_stored(tmp_path: Path) -> None:
 
 def test_crush_display_matches_the_gallery_copy() -> None:
     """``annotation_crops/crush_display.py`` is kept identical here and in Sam2Trainer (like ``ignore.py``), so a card, a
-    crop and Viking show the same gray for a code. Skipped when the Sam2Trainer checkout is not beside this repo."""
+    crop and Viking show the same gray for a code. Sam2Trainer moved its copy to ``prompt_encoders/crush_display.py``
+    (2026-11-20; its ``annotation_crops`` name is now a forwarding stub). Skipped when the Sam2Trainer checkout is not
+    beside this repo."""
     here = Path(__file__).resolve()
     ours = here.parents[2] / "annotation_crops" / "crush_display.py"
-    theirs = here.parents[4] / "Sam2Trainer" / "annotation_crops" / "crush_display.py"
+    theirs = here.parents[4] / "Sam2Trainer" / "prompt_encoders" / "crush_display.py"
     if not theirs.is_file():
         pytest.skip("no Sam2Trainer checkout beside nornir")
     assert ours.read_bytes().replace(b"\r\n", b"\n") == theirs.read_bytes().replace(b"\r\n", b"\n")
