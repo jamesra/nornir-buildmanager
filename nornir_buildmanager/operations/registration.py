@@ -20,7 +20,11 @@ from nornir_shared import *
 
 
 def TransformNodeToZeroOrigin(transform_node, **kwargs):
-    """:return: transform_node if the mosaic was adjusted.  None if the transform_node already had a zero origin"""
+    """:return: transform_node if the mosaic was adjusted.  None if the transform_node already had a zero origin
+    or is locked (a locked transform's file and checksum are never rewritten)"""
+    if transform_node.Locked:
+        return None
+
     if nornir_imageregistration.Mosaic.TranslateMosaicFileToZeroOrigin(transform_node.FullPath):
         transform_node.ResetChecksum()
 
@@ -490,6 +494,11 @@ def CompressTransforms(Parameters, TransformNode, **kwargs):
         return
 
     if 'Compressed' in TransformNode.attrib:
+        return
+
+    # A locked transform stays byte-identical: %g compression moves coordinates of 100000 px or more (C13-B001).
+    if TransformNode.Locked:
+        prettyoutput.Log("Skipping compression of locked transform: " + TransformNode.FullPath)
         return
 
     prettyoutput.CurseString('Stage', "CompressTransform")
