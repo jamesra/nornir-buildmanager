@@ -3289,14 +3289,26 @@ def _image_basenames_in_dir(directory: str, image_ext: str) -> frozenset[str]:
 
     Avoids ``glob.glob`` full-path lists that peak at O(tiles) host memory per level.
     """
+    return _image_entries_in_dir(directory, image_ext)[0]
+
+
+def _image_entries_in_dir(directory: str, image_ext: str) -> tuple[frozenset[str], frozenset[str]]:
+    """Return (regular files, other entries) under *directory* named ``*{image_ext}``, from one scandir.
+
+    An other entry (a folder, a link) has a tile's name but is not a tile image the pyramid can read.
+    """
     if not image_ext or not os.path.isdir(directory):
-        return frozenset()
+        return frozenset(), frozenset()
     names: list[str] = []
+    others: list[str] = []
     with os.scandir(directory) as entries:
         for entry in entries:
-            if entry.is_file(follow_symlinks=False) and entry.name.endswith(image_ext):
-                names.append(entry.name)
-    return frozenset(names)
+            if entry.name.endswith(image_ext):
+                if entry.is_file(follow_symlinks=False):
+                    names.append(entry.name)
+                else:
+                    others.append(entry.name)
+    return frozenset(names), frozenset(others)
 
 
 #: Concurrent file rewrites in StampCrushMetadata; each reads and rewrites one tile over the NAS.
@@ -3369,17 +3381,21 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
     # corrupt), start from the next finer level so the missing tiles are rebuilt rather than left out of every
     # level below. The listing is reused as the first level's source listing, so a complete pyramid lists nothing
     # extra.
-    FirstSourceListing: tuple[str, frozenset[str]] | None = None
+    # A folder or link with a tile's name is not a tile either: rebuild the tile from the finer level (which fails
+    # naming it, as the folder is kept) rather than leave it out of the levels below.
+    FirstSourceListing: tuple[str, tuple[frozenset[str], frozenset[str]]] | None = None
     while len(PyramidLevels) > 1:
         first_dir = os.path.join(InputPyramidFullPath, LevelFormatStr % PyramidLevels[0])
-        FirstSourceListing = (first_dir, _image_basenames_in_dir(first_dir, PyramidNode.ImageFormatExt))
-        if len(FirstSourceListing[1]) >= PyramidNode.NumberOfTiles:
+        FirstSourceListing = (first_dir, _image_entries_in_dir(first_dir, PyramidNode.ImageFormatExt))
+        (first_files, first_others) = FirstSourceListing[1]
+        if len(first_files) >= PyramidNode.NumberOfTiles and not first_others:
             break
         finer_level = PyramidNode.MoreDetailedLevel(PyramidLevels[0])
         if finer_level is None:
             break
-        prettyoutput.Log(f"{first_dir} has {len(FirstSourceListing[1])} of {PyramidNode.NumberOfTiles} tiles; "
-                         f"building it from level {finer_level.Downsample:g}")
+        prettyoutput.Log(f"{first_dir} has {len(first_files)} of {PyramidNode.NumberOfTiles} tiles"
+                         + (f" and {len(first_others)} entries that are not files" if first_others else "")
+                         + f"; building it from level {finer_level.Downsample:g}")
         PyramidLevels.insert(0, finer_level.Downsample)
 
     i = 0
@@ -3425,14 +3441,19 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
         # Basename sets only — avoid full glob path lists + duplicate frozensets per level.
         if i == 1 and FirstSourceListing is not None and FirstSourceListing[0] == InputTileDir:
             DestFileBaseNames = _image_basenames_in_dir(OutputTileDir, PyramidNode.ImageFormatExt)
-            SourceFileBaseNames = FirstSourceListing[1]
+            (SourceFileBaseNames, SourceNotFiles) = FirstSourceListing[1]
         else:
             SourceFilesTask = local_thread_pool.add_task(
                 f"Get Source Files {InputTileDir}",
-                _image_basenames_in_dir, InputTileDir, PyramidNode.ImageFormatExt)
+                _image_entries_in_dir, InputTileDir, PyramidNode.ImageFormatExt)
             DestFileBaseNames = _image_basenames_in_dir(OutputTileDir, PyramidNode.ImageFormatExt)
-            SourceFileBaseNames = SourceFilesTask.wait_return()
+            (SourceFileBaseNames, SourceNotFiles) = SourceFilesTask.wait_return()
         taskList = []
+        # Every source tile that is not built into this level, and why. A level never ends short without saying so.
+        failed_tiles: list[str] = [f"{os.path.join(InputTileDir, name)}: the source is not a file "
+                                   f"({'a directory' if os.path.isdir(os.path.join(InputTileDir, name)) else 'a link or special file'})"
+                                   for name in sorted(SourceNotFiles)]
+        too_small_tiles: set[str] = set()
 
         # Create directories if we have source files and the directories are missing
         if len(SourceFileBaseNames) > 0:
@@ -3450,7 +3471,7 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                 os.path.join(OutputTileDir, sample_name))
             level_is_current = outdated is not None and not outdated
 
-        if level_is_current and not WrittenToUpLevel:
+        if level_is_current and not WrittenToUpLevel and not SourceNotFiles:
             continue
 
         MissingDestFiles = SourceFileBaseNames - DestFileBaseNames
@@ -3521,8 +3542,11 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                 # Check that the input file has a non-zero size
                 if t.wait_return() > 0:
                     SourceFileIsValidSet.add(t.filename)  # type: ignore[attr-defined]
+                else:
+                    failed_tiles.append(f"{os.path.join(InputTileDir, t.filename)}: the source is empty (0 bytes)")  # type: ignore[attr-defined]
             except Exception as e:
                 prettyoutput.error(f'Input file getsize excepption {e}')
+                failed_tiles.append(f"{os.path.join(InputTileDir, t.filename)}: the source could not be read: {e}")  # type: ignore[attr-defined]
 
         # Files we can update
         FilesToUpdate = DestFileNeedsReplacmentSet.intersection(SourceFileIsValidSet)
@@ -3570,7 +3594,6 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
             t.inputFile = inputFile
             taskList.append(t)
 
-        failed_tiles: list[str] = []
         if pool is not None:
 
             for t in taskList:
@@ -3596,14 +3619,19 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                         # A tile too small to shrink at this level (ValueError "height and width must be > 0")
                         # has no pixels there and is skipped, as before.
                         if isinstance(e, OSError):
-                            failed_tiles.append(
-                                f"{t.inputFile} -> {os.path.join(OutputTileDir, t.filename)}: {e}")
+                            output_path = os.path.join(OutputTileDir, t.filename)
+                            # Windows reports writing over a folder as "Permission denied": say what is in the way.
+                            in_the_way = " (the output is a directory)" if os.path.isdir(output_path) else ""
+                            failed_tiles.append(f"{t.inputFile} -> {output_path}: {e}{in_the_way}")
+                        else:
+                            too_small_tiles.add(t.filename)
 
                 if RemoveSource:
                     level_failed = True
                     # A failed shrink must not leave a partial tile that the next run's
-                    # "level is complete" check (it samples one tile) would accept.
-                    with contextlib.suppress(FileNotFoundError):
+                    # "level is complete" check (it samples one tile) would accept. A folder in the tile's place
+                    # is kept: the failure names it.
+                    with contextlib.suppress(OSError):
                         os.remove(os.path.join(OutputTileDir, t.filename))
                     # Delete the source only when it is proven corrupt. A source that could not be read (ENOMEM,
                     # an SMB timeout) is kept: the level fails naming it, and the next run reads it again.
@@ -3619,6 +3647,11 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                             os.remove(t.inputFile)
                         except OSError:
                             pass
+
+        if not failed_tiles:
+            # Whatever the reason, a source tile with no tile in this level fails the level (no I/O: set arithmetic).
+            failed_tiles.extend(f"{os.path.join(InputTileDir, name)}: no tile was built from it"
+                                for name in sorted(SourceFileBaseNames - DestIsValid - too_small_tiles))
 
         if failed_tiles:
             # A level with a hole is served by Viking and read by Assemble: fail the section, naming the tiles,
