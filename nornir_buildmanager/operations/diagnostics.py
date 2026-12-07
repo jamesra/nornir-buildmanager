@@ -206,13 +206,24 @@ def PrintImageSetsOlderThanTilePyramids(node, **kwargs):
 
 def PlotMosaicOverlaps(ChannelNode, Transform: str, OutputFilename: str, Downsample: int | None = None,
                        Filter: str | None = None, ShowFeatureScores: bool = False,
-                       label_overlaps=False, **kwargs):
+                       label_overlaps=False, plot_when_headless: bool | str = False, **kwargs):
     """
     Plot the tile overlaps of a layout to an SVG file.
 
-    Runs headless too (NORNIR_HEADLESS, the build appliance): plot_tile_overlaps saves through its own Agg figure
-    and never opens a window. NORNIR_SKIP_MOSAIC_PLOTS skips the plot.
+    Headless (NORNIR_HEADLESS, the build appliance) skips the plot, so Mosaic builds do not spend time and disk on
+    it, unless *plot_when_headless* is set: GenerateMosaicLayoutSVG sets it, because the SVG is what the user asked
+    for. Saving needs no display: plot_tile_overlaps draws on its own Agg figure. NORNIR_SKIP_MOSAIC_PLOTS always
+    skips the plot.
     """
+    import nornir_imageregistration.headless as ir_headless
+
+    # A PythonCall attribute arrives as a string.
+    if isinstance(plot_when_headless, str):
+        plot_when_headless = plot_when_headless.strip().lower() in ('1', 'true', 'yes', 'on')
+
+    if ir_headless.is_headless() and not plot_when_headless:
+        return None
+
     if env_is_truthy("NORNIR_SKIP_MOSAIC_PLOTS"):
         return None
 
@@ -222,7 +233,7 @@ def PlotMosaicOverlaps(ChannelNode, Transform: str, OutputFilename: str, Downsam
             TransformNode = ChannelNode.GetTransform(transform_name=Transform)
             if TransformNode is None:
                 raise ValueError(f"Could not locate transform {Transform} in {ChannelNode.FullPath}")
-        elif isinstance(Transform, nornir_buildmanager.VolumeManagerETree.TransformNode):
+        elif isinstance(Transform, nornir_buildmanager.volumemanager.TransformNode):
             TransformNode = Transform
         else:
             raise ValueError(f"Unexpected Transform parameter: {Transform}.")

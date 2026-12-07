@@ -1167,6 +1167,7 @@
                             Downsample="#Downsample"
                             exclude_diagonal_overlaps="#exclude_diagonal_overlaps"
                             ShowFeatureScores="#ShowFeatureScores"
+                            plot_when_headless="True"
                 >
                 </PythonCall>
             </Iterate>
