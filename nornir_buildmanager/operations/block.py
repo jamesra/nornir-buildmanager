@@ -2714,39 +2714,83 @@ def _chain_score_images(block_node: BlockNode, section: int, channel: str, downs
     raise ValueError(f"section {section} has no {' or '.join(CHAIN_SCORE_FILTERS)} image at downsample {downsample}")
 
 
+#: A candidate pair's score: (contrasted NCC, overlap), or the reason it could not be scored.
+ChainPairOutcome = tuple[float, float] | str
+
+
+def _score_chain_pair(stos_path: str, stos_name: str, control_image: str, control_mask: str, mapped_image: str,
+                      mapped_mask: str, downsample: int, shrink: int) -> ChainPairOutcome:
+    """Score one candidate pair by contrasted masked NCC; return (ncc, overlap), or the reason it cannot be scored.
+
+    Runs on a worker thread. Failures come back as text, not exceptions, so a queued result never keeps a
+    traceback (and the images in its frames) alive.
+    """
+    try:
+        result = stos_quality.score_stos_contrasted(stos_path, control_image, control_mask, mapped_image, mapped_mask,
+                                                    shrink=shrink)
+        if math.isnan(result.ncc):
+            return f"the masks overlap in {stos_quality.CONTRASTED_NCC_MIN_PIXELS} pixels or fewer"
+        return result.ncc, result.overlap
+    except stos_quality.StosInputMismatch as exc:
+        return f"the ds{downsample} images do not fit {stos_name}: {exc}"
+    except Exception as exc:  # noqa: BLE001 - an unscorable candidate is reported and skipped, never fatal
+        return str(exc)
+
+
+def _submit_chain_pair(pool: concurrent.futures.Executor | None, block_node: BlockNode, group_node: StosGroupNode,
+                       mapped: int, control: int,
+                       transform: TransformNode) -> concurrent.futures.Future[ChainPairOutcome]:
+    """Queue the scoring of one candidate pair on ``pool``, or score it now when ``pool`` is None.
+
+    The image paths are looked up here, on the calling thread, because the lookup may load linked metadata.
+    """
+    downsample, shrink = _chain_score_level(int(group_node.Downsample))
+    future: concurrent.futures.Future[ChainPairOutcome]
+    try:
+        control_image, control_mask = _chain_score_images(block_node, control, transform.ControlChannelName,  # type: ignore[arg-type]
+                                                          downsample)
+        mapped_image, mapped_mask = _chain_score_images(block_node, mapped, transform.MappedChannelName,  # type: ignore[arg-type]
+                                                        downsample)
+    except Exception as exc:  # noqa: BLE001 - an unscorable candidate is reported and skipped, never fatal
+        future = concurrent.futures.Future()
+        future.set_result(str(exc))
+        return future
+    args = (transform.FullPath, transform.Path, control_image, control_mask, mapped_image, mapped_mask, downsample,
+            shrink)
+    if pool is not None:
+        return pool.submit(_score_chain_pair, *args)
+    future = concurrent.futures.Future()
+    future.set_result(_score_chain_pair(*args))
+    return future
+
+
 def _pick_best_contrasted_ncc_transform(block_node: BlockNode, group_node: StosGroupNode, mapped: int,
                                         candidates: list[tuple[int, list[TransformNode]]],
-                                        logger: logging.Logger) -> TransformNode | None:
+                                        logger: logging.Logger,
+                                        queued: dict[str, concurrent.futures.Future[ChainPairOutcome]] | None = None
+                                        ) -> TransformNode | None:
     """Return the candidate transform with the highest contrasted masked NCC, or None when none can be scored.
 
     Each pair is scored by ``stos_quality.score_stos_contrasted`` (the Stos-overlay-contrast rule, as
     ``score_stos.py``) on the sections' Leveled or Quantized images and Assemble masks. A candidate that cannot be
     scored (missing image or mask, images that do not fit the .stos, no overlap) gets a WARNING naming the reason and
-    is never chosen over a scored one. One INFO line lists every candidate's score.
+    is never chosen over a scored one. One INFO line lists every candidate's score. ``queued`` holds scores already
+    queued on a thread pool, by .stos path; a candidate not in it is scored here.
     """
-    downsample, shrink = _chain_score_level(int(group_node.Downsample))
     scored: list[tuple[float, int, TransformNode]] = []
     described: list[str] = []
     for control, control_transforms in sorted(candidates, key=lambda c: c[0]):
         for transform in control_transforms:
-            try:
-                control_image, control_mask = _chain_score_images(block_node, control, transform.ControlChannelName,  # type: ignore[arg-type]
-                                                                  downsample)
-                mapped_image, mapped_mask = _chain_score_images(block_node, mapped, transform.MappedChannelName,  # type: ignore[arg-type]
-                                                                downsample)
-                result = stos_quality.score_stos_contrasted(transform.FullPath, control_image, control_mask,
-                                                            mapped_image, mapped_mask, shrink=shrink)
-                if math.isnan(result.ncc):
-                    raise ValueError(f"the masks overlap in {stos_quality.CONTRASTED_NCC_MIN_PIXELS} pixels or fewer")
-            except stos_quality.StosInputMismatch as exc:
-                reason = f"the ds{downsample} images do not fit {transform.Path}: {exc}"
-            except Exception as exc:  # noqa: BLE001 - an unscorable candidate is reported and skipped, never fatal
-                reason = str(exc)
-            else:
-                scored.append((result.ncc, control, transform))
-                described.append(f"{control}={result.ncc:.3f} (overlap {result.overlap:.2f})")
+            future = queued.get(transform.FullPath) if queued is not None else None
+            if future is None:
+                future = _submit_chain_pair(None, block_node, group_node, mapped, control, transform)
+            outcome = future.result()
+            if not isinstance(outcome, str):
+                ncc, overlap = outcome
+                scored.append((ncc, control, transform))
+                described.append(f"{control}={ncc:.3f} (overlap {overlap:.2f})")
                 continue
-            logger.warning("%d -> %d: not scored (%s); a scored control is chosen over it", mapped, control, reason)
+            logger.warning("%d -> %d: not scored (%s); a scored control is chosen over it", mapped, control, outcome)
             described.append(f"{control}=n/a")
 
     if not scored:
@@ -2756,6 +2800,124 @@ def _pick_best_contrasted_ncc_transform(block_node: BlockNode, group_node: StosG
     _, best_control, best_transform = max(scored, key=lambda s: s[0])
     logger.info("%d: contrasted NCC by control %s; chose %d", mapped, ", ".join(described), best_control)
     return best_transform
+
+
+#: SectionMappings attribute where SelectBestRegistrationChain records a choice it made by scoring:
+#: ``<output StosMap>;<winning control>:<winner's Checksum>;<control>:<Checksum>,...`` over every candidate transform.
+#: Every run scored every multi-candidate section again (1-2 s and two ds32 images and masks read per candidate; about
+#: 2600 candidates on RC2 with -NumAdjacentSections 2), so a section is scored again only when its candidates or their
+#: .stos checksums (already in the metadata) changed, or its output StosMap row is no longer the recorded winner's
+#: (James, q001012 'cache').
+CHAIN_CHOICE_ATTRIB: str = 'ChainChoice'
+
+
+def _chain_candidates(section_mapping: SectionMappingsNode,
+                      potential_controls: typing.Iterable[int]) -> list[tuple[int, list[TransformNode]]]:
+    """(control, its transforms in ``section_mapping``) for each potential control."""
+    return [(control, list(section_mapping.TransformsToSection(control))) for control in potential_controls]
+
+
+def _is_single_chain_candidate(candidates: list[tuple[int, list[TransformNode]]]) -> bool:
+    """True when there is one control with one transform, so nothing needs scoring."""
+    return len(candidates) == 1 and len(candidates[0][1]) == 1
+
+
+def _chain_candidate_key(candidates: list[tuple[int, list[TransformNode]]]) -> str | None:
+    """``control:Checksum`` of every candidate transform, in a fixed order; None when one has no checksum."""
+    entries: list[str] = []
+    for control, control_transforms in sorted(candidates, key=lambda c: c[0]):
+        for transform in sorted(control_transforms, key=lambda t: t.Path):
+            if not transform.Checksum:
+                return None
+            entries.append(f"{control}:{transform.Checksum}")
+    return ",".join(entries)
+
+
+def _record_chain_choice(section_mapping: SectionMappingsNode, map_name: str,
+                         candidates: list[tuple[int, list[TransformNode]]], winner: TransformNode) -> None:
+    """Record on ``section_mapping`` that ``winner`` was chosen by scoring ``candidates`` for ``map_name``."""
+    key = _chain_candidate_key(candidates)
+    record = None if key is None else f"{map_name};{int(winner.ControlSectionNumber)}:{winner.Checksum};{key}"  # type: ignore[arg-type]
+    if section_mapping.attrib.get(CHAIN_CHOICE_ATTRIB) == record:
+        return
+    if record is None:
+        del section_mapping.attrib[CHAIN_CHOICE_ATTRIB]
+    else:
+        section_mapping.attrib[CHAIN_CHOICE_ATTRIB] = record
+    section_mapping.AttributesChanged = True
+
+
+def _recorded_chain_winner(section_mapping: SectionMappingsNode, map_name: str,
+                           candidates: list[tuple[int, list[TransformNode]]],
+                           known_controls: set[int | None]) -> TransformNode | None:
+    """The winner recorded when exactly these candidates (same checksums) were scored for ``map_name``, or None.
+
+    None too when the output map's rows for the section (``known_controls``) are not the winner's alone, e.g. after
+    the user edited the map.
+    """
+    record = section_mapping.attrib.get(CHAIN_CHOICE_ATTRIB)
+    key = _chain_candidate_key(candidates)
+    if record is None or key is None:
+        return None
+    parts = record.split(';')
+    if len(parts) != 3 or parts[0] != map_name or parts[2] != key:
+        return None
+    winner_control, _, winner_checksum = parts[1].partition(':')
+    for control, control_transforms in candidates:
+        if str(control) != winner_control or known_controls != {control}:
+            continue
+        for transform in control_transforms:
+            if transform.Checksum == winner_checksum:
+                return transform
+    return None
+
+
+def _queue_chain_scoring(pool: concurrent.futures.Executor, block_node: BlockNode, group_node: StosGroupNode,
+                         work: list[tuple[int, list[tuple[int, list[TransformNode]]]]]
+                         ) -> dict[str, concurrent.futures.Future[ChainPairOutcome]]:
+    """Queue the scoring of every candidate pair in ``work`` on ``pool``; return the futures by .stos path."""
+    queued: dict[str, concurrent.futures.Future[ChainPairOutcome]] = {}
+    for mapped, candidates in work:
+        for control, control_transforms in candidates:
+            for transform in control_transforms:
+                queued[transform.FullPath] = _submit_chain_pair(pool, block_node, group_node, mapped, control,
+                                                                transform)
+    return queued
+
+
+def _chain_recorded_winner_for(output_group: StosGroupNode, mapped: int, map_name: str,
+                               candidates: list[tuple[int, list[TransformNode]]],
+                               known_controls: set[int | None]) -> TransformNode | None:
+    """``_recorded_chain_winner`` on the output group's SectionMappings for ``mapped``, or None when it has none."""
+    output_mapping = output_group.GetSectionMapping(mapped)
+    if output_mapping is None:
+        return None
+    return _recorded_chain_winner(output_mapping, map_name, candidates, known_controls)
+
+
+def _chain_sections_to_score(input_group: StosGroupNode, output_group: StosGroupNode, output_map: StosMapNode,
+                             map_name: str, mapped_to_controls: dict[int, set[int]]
+                             ) -> list[tuple[int, list[tuple[int, list[TransformNode]]]]]:
+    """(mapped, candidates) for each section SelectBestRegistrationChain will score: the sections its loop neither
+    skips as already mapped, nor has a single candidate for, nor finds unchanged since they were scored."""
+    work = []
+    for mapped in sorted(mapped_to_controls):
+        potential = mapped_to_controls[mapped]
+        if not potential:
+            continue
+        known = set(output_map.FindAllControlsForMapped(mapped))
+        if known == potential and len(known) < 2:
+            continue
+        section_mapping = input_group.GetSectionMapping(mapped)
+        if section_mapping is None:
+            continue
+        candidates = _chain_candidates(section_mapping, potential)
+        if _is_single_chain_candidate(candidates):
+            continue
+        if _chain_recorded_winner_for(output_group, mapped, map_name, candidates, known & potential) is not None:
+            continue
+        work.append((mapped, candidates))
+    return work
 
 
 def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.volumemanager.StosGroupNode,
@@ -2826,110 +2988,137 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
     if total_mapped:
         report_stos_work_progress(chain_track_id, 0, total_mapped, chain_label, depth=0)
 
+    # Score every pair that needs it up front, on a bounded thread pool; the loop below takes the scores in order.
+    scoring_work = _chain_sections_to_score(InputGroupNode, OutputStosGroupNode, OutputStosMapNode,  # type: ignore[arg-type]
+                                            OutputStosMapName, MappedToControlCandidateList)  # type: ignore[arg-type]
+    scoring_pool: concurrent.futures.ThreadPoolExecutor | None = None
+    queued_scores: dict[str, concurrent.futures.Future[ChainPairOutcome]] = {}
+    if scoring_work:
+        num_pairs = sum(len(control_transforms) for _, candidates in scoring_work
+                        for _, control_transforms in candidates)
+        workers = nornir_pools.ApplyOSThreadLimit(min(num_pairs, os.cpu_count() or 1)) or 1
+        prettyoutput.Log(f"SelectBestRegistrationChain: scoring {num_pairs} candidate pairs of {len(scoring_work)} "
+                         f"sections on {workers} threads")
+        scoring_pool = nornir_pools.InstrumentedThreadPoolExecutor('stos-chain-score', max_workers=workers,
+                                                                   thread_name_prefix='stos-chain-score')
+        queued_scores = _queue_chain_scoring(scoring_pool, block_node, InputGroupNode, scoring_work)  # type: ignore[arg-type]
+
     # If a section is used as a control, then prefer it when generat
-    for mappedSection in mappedSectionNumbers:
-        try:
-            potentialControls = MappedToControlCandidateList[mappedSection]
-            if len(potentialControls) == 0:
-                # No need to test, copy over the transform
-                Logger.error(str(mappedSection) + " -> ? No control section candidates found")
-                continue
+    try:
+        for mappedSection in mappedSectionNumbers:
+            try:
+                potentialControls = MappedToControlCandidateList[mappedSection]
+                if len(potentialControls) == 0:
+                    # No need to test, copy over the transform
+                    Logger.error(str(mappedSection) + " -> ? No control section candidates found")
+                    continue
 
-            knownControlSections = set(OutputStosMapNode.FindAllControlsForMapped(mappedSection))
-            # More than one known control is a loser left beside a winner (see _remove_losing_rows); score again.
-            if knownControlSections == potentialControls and len(knownControlSections) < 2:
-                Logger.info(str(mappedSection) + " -> " + str(knownControlSections) + " was previously mapped, skipping")
-                continue
-            else:
-                excess_control_sections = knownControlSections - potentialControls  # type: ignore[operator]
-                for control in excess_control_sections:
-                    OutputStosMapNode.RemoveMapping(control=control, mapped=mappedSection)
-                    Logger.info(f'Removing {mappedSection} -> {control}: No longer considered a valid control section.')
-                    prettyoutput.Log(
-                        f'Removing {mappedSection} -> {control}: No longer considered a valid control section.')
+                knownControlSections = set(OutputStosMapNode.FindAllControlsForMapped(mappedSection))
+                # More than one known control is a loser left beside a winner (see _remove_losing_rows); score again.
+                if knownControlSections == potentialControls and len(knownControlSections) < 2:
+                    Logger.info(str(mappedSection) + " -> " + str(knownControlSections) + " was previously mapped, skipping")
+                    continue
+                else:
+                    excess_control_sections = knownControlSections - potentialControls  # type: ignore[operator]
+                    for control in excess_control_sections:
+                        OutputStosMapNode.RemoveMapping(control=control, mapped=mappedSection)
+                        Logger.info(f'Removing {mappedSection} -> {control}: No longer considered a valid control section.')
+                        prettyoutput.Log(
+                            f'Removing {mappedSection} -> {control}: No longer considered a valid control section.')
 
-            # Examine each stos image if it exists and determine the best match
-            WinningTransform = None
+                # Examine each stos image if it exists and determine the best match
+                WinningTransform = None
 
-            InputSectionMappingNode = InputGroupNode.GetSectionMapping(mappedSection)
-            if InputSectionMappingNode is None:
-                Logger.error(str(mappedSection) + " -> ? No SectionMapping data found")
-                continue
+                InputSectionMappingNode = InputGroupNode.GetSectionMapping(mappedSection)
+                if InputSectionMappingNode is None:
+                    Logger.error(str(mappedSection) + " -> ? No SectionMapping data found")
+                    continue
 
-            PotentialTransforms = []
-            for controlSection in potentialControls:
-                t = (controlSection, list(InputSectionMappingNode.TransformsToSection(controlSection)))
-                PotentialTransforms.append(t)
+                PotentialTransforms = _chain_candidates(InputSectionMappingNode, potentialControls)
 
-            # Check if there is only one candidate
-            single_candidate = len(PotentialTransforms) == 1 and len(PotentialTransforms[0][1]) == 1
-            if single_candidate:
-                # No need to test, copy over the transform
-                WinningTransform = PotentialTransforms[0][1][0]
-            else:
-                # The overlay mean below measures how dark the overlay is, which the control image's own brightness
-                # dominates: 691 chose the damaged, darker 693 (Docs RC, 2026-12-07), and RC2 1227 the torn 1226.
-                # Choose by contrasted masked NCC on Leveled images (Stos-overlay-contrast rule); raw ZNCC on the
-                # Blob images kept weaker pairs (RC2 920, 1215). The overlay mean is used only when no candidate can
-                # be scored.
-                WinningTransform = _pick_best_contrasted_ncc_transform(block_node, InputGroupNode, mappedSection,  # type: ignore[arg-type]
-                                                                       PotentialTransforms, Logger)
-            if WinningTransform is None and not single_candidate:
-                TaskList = []
-                for (controlSection, Transforms) in PotentialTransforms:
-                    for Transform in Transforms:
-                        try:
-                            ImageSearchXPath = ImageSearchXPathTemplate % {'InputTransformChecksum': Transform.Checksum}
-                            image_node = InputSectionMappingNode.find(ImageSearchXPath)
+                # Check if there is only one candidate
+                single_candidate = _is_single_chain_candidate(PotentialTransforms)
+                scored_choice = False
+                if single_candidate:
+                    # No need to test, copy over the transform
+                    WinningTransform = PotentialTransforms[0][1][0]
+                elif (recorded := _chain_recorded_winner_for(
+                        OutputStosGroupNode, mappedSection, OutputStosMapName, PotentialTransforms,  # type: ignore[arg-type]
+                        set(OutputStosMapNode.FindAllControlsForMapped(mappedSection)))) is not None:
+                    Logger.info("%d -> %d: candidates unchanged since they were scored, keeping it", mappedSection,
+                                int(recorded.ControlSectionNumber))  # type: ignore[arg-type]
+                    continue
+                else:
+                    # The overlay mean below measures how dark the overlay is, which the control image's own brightness
+                    # dominates: 691 chose the damaged, darker 693 (Docs RC, 2026-12-07), and RC2 1227 the torn 1226.
+                    # Choose by contrasted masked NCC on Leveled images (Stos-overlay-contrast rule); raw ZNCC on the
+                    # Blob images kept weaker pairs (RC2 920, 1215). The overlay mean is used only when no candidate can
+                    # be scored.
+                    WinningTransform = _pick_best_contrasted_ncc_transform(block_node, InputGroupNode, mappedSection,  # type: ignore[arg-type]
+                                                                           PotentialTransforms, Logger, queued_scores)
+                    scored_choice = WinningTransform is not None
+                if WinningTransform is None and not single_candidate:
+                    TaskList = []
+                    for (controlSection, Transforms) in PotentialTransforms:
+                        for Transform in Transforms:
+                            try:
+                                ImageSearchXPath = ImageSearchXPathTemplate % {'InputTransformChecksum': Transform.Checksum}
+                                image_node = InputSectionMappingNode.find(ImageSearchXPath)
 
-                            if image_node is None:
-                                Logger.error(f'{mappedSection} -> {controlSection}')
-                                Logger.error("No image node found for transform")
-                                Logger.error("Checksum: " + Transform.Checksum)
-                                continue
+                                if image_node is None:
+                                    Logger.error(f'{mappedSection} -> {controlSection}')
+                                    Logger.error("No image node found for transform")
+                                    Logger.error("Checksum: " + Transform.Checksum)
+                                    continue
 
-                            identifyCmd = 'magick identify -format %[mean] -verbose ' + image_node.FullPath
+                                identifyCmd = 'magick identify -format %[mean] -verbose ' + image_node.FullPath
 
-                            if Pool is None:
-                                Pool = nornir_pools.GetLocalMachinePool()
+                                if Pool is None:
+                                    Pool = nornir_pools.GetLocalMachinePool()
 
-                            task = Pool.add_process(image_node.attrib['Path'], identifyCmd + " && exit", shell=True)
-                            task.transform_node = Transform  # type: ignore[attr-defined]
-                            TaskList.append(task)
-                            Logger.info("Evaluating " + str(mappedSection) + ' -> ' + str(controlSection))
+                                task = Pool.add_process(image_node.attrib['Path'], identifyCmd + " && exit", shell=True)
+                                task.transform_node = Transform  # type: ignore[attr-defined]
+                                TaskList.append(task)
+                                Logger.info("Evaluating " + str(mappedSection) + ' -> ' + str(controlSection))
 
-                        except Exception as e:
-                            Logger.error("Could not evalutate mapping " + str(mappedSection) + ' -> ' + str(controlSection))
+                            except Exception as e:
+                                Logger.error("Could not evalutate mapping " + str(mappedSection) + ' -> ' + str(controlSection))
 
-                WinningTransform = _pick_best_mean_transform(TaskList, Logger)
+                    WinningTransform = _pick_best_mean_transform(TaskList, Logger)
 
-            if WinningTransform is None:
-                Logger.error("Winning transform is none, section #" + str(mappedSection))
-                Logger.info("No mapping found for " + str(mappedSection))
-                continue
+                if WinningTransform is None:
+                    Logger.error("Winning transform is none, section #" + str(mappedSection))
+                    Logger.info("No mapping found for " + str(mappedSection))
+                    continue
 
-            OutputStosMapNode.AddMapping(WinningTransform.ControlSectionNumber, mappedSection)
-            # When the candidates grew (-NumAdjacentSections 1 -> 2) the old row lost but stayed, so the section had
-            # two controls and SliceToVolume kept the old placement (Docs RC, 2026-12-07).
-            _remove_losing_rows(OutputStosMapNode, mappedSection, WinningTransform.ControlSectionNumber, block_node,  # type: ignore[arg-type]
-                                Logger)
+                OutputStosMapNode.AddMapping(WinningTransform.ControlSectionNumber, mappedSection)
+                # When the candidates grew (-NumAdjacentSections 1 -> 2) the old row lost but stayed, so the section had
+                # two controls and SliceToVolume kept the old placement (Docs RC, 2026-12-07).
+                _remove_losing_rows(OutputStosMapNode, mappedSection, WinningTransform.ControlSectionNumber, block_node,  # type: ignore[arg-type]
+                                    Logger)
 
-            OutputSectionMappingNode = nornir_buildmanager.volumemanager.sectionmappingsnode.SectionMappingsNode.Create(
-                attrib=InputSectionMappingNode.attrib)
-            (added, OutputSectionMappingNode) = OutputStosGroupNode.UpdateOrAddChildByAttrib(OutputSectionMappingNode,
-                                                                                             'MappedSectionNumber')
+                OutputSectionMappingNode = nornir_buildmanager.volumemanager.sectionmappingsnode.SectionMappingsNode.Create(
+                    attrib=InputSectionMappingNode.attrib)
+                (added, OutputSectionMappingNode) = OutputStosGroupNode.UpdateOrAddChildByAttrib(OutputSectionMappingNode,
+                                                                                                 'MappedSectionNumber')
 
-            (added, OutputTransformNode) = OutputSectionMappingNode.UpdateOrAddChildByAttrib(WinningTransform, 'Path')
-            # OutputTransformNode.attrib = copy.deepcopy(WinningTransform.attrib)
+                (added, OutputTransformNode) = OutputSectionMappingNode.UpdateOrAddChildByAttrib(WinningTransform, 'Path')
+                if scored_choice:
+                    _record_chain_choice(OutputSectionMappingNode, OutputStosMapName, PotentialTransforms,
+                                         WinningTransform)
+                # OutputTransformNode.attrib = copy.deepcopy(WinningTransform.attrib)
 
-            # if controlSection is None:
-            #    Logger.info("No mapping found for " + str(mappedSection))
-            # else:
-            Logger.info("Created mapping " + str(mappedSection) + ' -> ' + str(WinningTransform.ControlSectionNumber))
-        finally:
-            completed_mapped += 1
-            if total_mapped:
-                report_stos_work_progress(chain_track_id, completed_mapped, total_mapped, chain_label, depth=0)
+                # if controlSection is None:
+                #    Logger.info("No mapping found for " + str(mappedSection))
+                # else:
+                Logger.info("Created mapping " + str(mappedSection) + ' -> ' + str(WinningTransform.ControlSectionNumber))
+            finally:
+                completed_mapped += 1
+                if total_mapped:
+                    report_stos_work_progress(chain_track_id, completed_mapped, total_mapped, chain_label, depth=0)
+    finally:
+        if scoring_pool is not None:
+            scoring_pool.shutdown(wait=True, cancel_futures=True)
 
     _require_no_stos_map_cycle(OutputStosMapNode)
     yield block_node

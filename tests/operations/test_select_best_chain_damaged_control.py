@@ -16,7 +16,7 @@ from typing import cast
 import nornir_imageregistration
 import numpy as np
 import pytest
-from nornir_imageregistration import assemble
+from nornir_imageregistration import assemble, stos_quality
 from numpy.typing import NDArray
 from PIL import Image
 
@@ -36,6 +36,8 @@ _spec.loader.exec_module(_fixture)
 
 SIZE = 128
 MAPPED, SOUND, OTHER = 691, 692, 693
+#: A second mapped section, for the tests of re-runs.
+SECOND = 690
 #: Columns of the torn section's mask that hold tissue.
 TORN_STRIP = 24
 
@@ -77,13 +79,18 @@ def _stos_text(control_png: str, mapped_png: str) -> str:
             f"Rigid2DTransform_double_2_2 vp 3 0 0 0 fp 2 {SIZE / 2:g} {SIZE / 2:g}\n")
 
 
-def _make_volume(base: str, damage: str, without_leveled: tuple[int, ...] = ()) -> str:
+def _make_volume(base: str, damage: str, without_leveled: tuple[int, ...] = (), second_mapped: bool = False) -> str:
     """Sections 690-694 with Leveled and Mask images at ds32; 691 may register to 692 (sound) or 693 (damaged).
 
-    Sections in ``without_leveled`` get no Leveled image. FinalStosMap is empty.
+    With ``second_mapped``, 690 (the same tissue) may also register to 691 or 692. Sections in ``without_leveled``
+    get no Leveled image. Each transform's Checksum is set, as the stage that writes a .stos sets it. FinalStosMap is
+    empty.
     """
     path = os.path.join(base, 'vol')
     images = _images(damage)
+    if second_mapped:
+        images[SECOND] = (images[MAPPED][0], images[MAPPED][1])
+    pairs = [(MAPPED, SOUND), (MAPPED, OTHER)] + ([(SECOND, MAPPED), (SECOND, SOUND)] if second_mapped else [])
     leveled_paths: dict[int, str] = {}
     volume = cast(XContainerElementWrapper, VolumeManager.Load(path, Create=True))
     _, block = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
@@ -100,12 +107,13 @@ def _make_volume(base: str, damage: str, without_leveled: tuple[int, ...] = ()) 
     _, group = block.GetOrCreateStosGroup('StosBrute32', 32)
     potential = block.GetOrCreateStosMap('PotentialRegistrationChain')
     potential.CenterSection = 694
-    for control in (SOUND, OTHER):
-        _fixture._transform(group, MAPPED, control)
-        (transform,) = group.TransformsForMapping(MAPPED, control)
+    for mapped, control in pairs:
+        _fixture._transform(group, mapped, control)
+        (transform,) = group.TransformsForMapping(mapped, control)
         with open(transform.FullPath, 'w') as f:
-            f.write(_stos_text(leveled_paths[control], leveled_paths[MAPPED]))
-        potential.AddMapping(control, MAPPED)
+            f.write(_stos_text(leveled_paths[control], leveled_paths[mapped]))
+        transform.ResetChecksum()
+        potential.AddMapping(control, mapped)
     VolumeManager.Save(volume)
     for number in without_leveled:
         os.remove(leveled_paths[number])
@@ -182,6 +190,75 @@ def test_no_scorable_candidate_falls_back_to_overlay_mean(tmp_path, stage_log) -
 
     assert any('no candidate control could be scored' in r.getMessage() and r.levelno == logging.WARNING
                for r in stage_log)
+
+
+@pytest.fixture
+def scored_stos(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The .stos path of every contrasted-NCC scoring call, from any thread."""
+    calls: list[str] = []
+    real = stos_quality.score_stos_contrasted
+
+    def counting(stos_path: str, *args, **kwargs):
+        calls.append(stos_path)
+        return real(stos_path, *args, **kwargs)
+
+    monkeypatch.setattr(stos_quality, 'score_stos_contrasted', counting)
+    return calls
+
+
+def _stos_path(volume_dir: str, mapped: int, control: int) -> str:
+    group = VolumeManager.Load(volume_dir).find("Block/StosGroup[@Name='StosBrute32']")
+    (transform,) = group.TransformsForMapping(mapped, control)
+    return transform.FullPath
+
+
+def test_an_unchanged_rerun_scores_nothing(tmp_path, scored_stos: list[str]) -> None:
+    """A re-run whose candidates' .stos checksums are unchanged reads no images (James, q001012 'cache')."""
+    volume_dir = _make_volume(str(tmp_path), 'dark', second_mapped=True)
+
+    first = _select(volume_dir)
+    assert len(scored_stos) == 4
+    assert MAPPED in first[SOUND]
+
+    scored_stos.clear()
+    assert _select(volume_dir) == first
+    assert scored_stos == []
+
+
+def test_a_changed_candidate_rescores_only_its_section(tmp_path, scored_stos: list[str]) -> None:
+    """A new .stos (new checksum in the metadata) for one candidate re-scores that section's candidates only."""
+    volume_dir = _make_volume(str(tmp_path), 'dark', second_mapped=True)
+    first = _select(volume_dir)
+
+    volume = VolumeManager.Load(volume_dir)
+    group = volume.find("Block/StosGroup[@Name='StosBrute32']")
+    (changed,) = group.TransformsForMapping(SECOND, SOUND)
+    with open(changed.FullPath) as f:
+        text = f.read()
+    with open(changed.FullPath, 'w') as f:
+        f.write(text.replace('vp 3 0 0 0', 'vp 3 0 1 0'))
+    changed.ResetChecksum()
+    VolumeManager.Save(volume)
+
+    scored_stos.clear()
+    assert _select(volume_dir) == first
+    assert sorted(scored_stos) == sorted([_stos_path(volume_dir, SECOND, MAPPED), _stos_path(volume_dir, SECOND, SOUND)])
+
+
+def test_an_edited_output_map_rescores_the_section(tmp_path, scored_stos: list[str]) -> None:
+    """When the output map's row is no longer the recorded winner's, the section is scored again."""
+    volume_dir = _make_volume(str(tmp_path), 'dark')
+    assert _select(volume_dir) == {SOUND: {MAPPED}}
+
+    volume = VolumeManager.Load(volume_dir)
+    stos_map = volume.find("Block/StosMap[@Name='FinalStosMap']")
+    stos_map.RemoveMapping(control=SOUND, mapped=MAPPED)
+    stos_map.AddMapping(OTHER, MAPPED)
+    VolumeManager.Save(volume)
+
+    scored_stos.clear()
+    assert _select(volume_dir) == {SOUND: {MAPPED}}
+    assert len(scored_stos) == 2
 
 
 def test_overlay_mean_prefers_the_darker_damaged_control(tmp_path) -> None:
