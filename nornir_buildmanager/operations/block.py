@@ -602,6 +602,26 @@ def pair_uses_masks(control_filter: FilterNode, mapped_filter: FilterNode) -> bo
     return uses_masks
 
 
+def _assemble_unfinished_hint(filter_node: FilterNode) -> str:
+    """Why a section has no Assemble mask, when its metadata says so; else "".
+
+    Called only after the mask lookup failed, on the mask filter that lookup just loaded. A mask filter with no
+    image at any level was never assembled: TEMBuild stops a section at Assemble when a tile cannot be read
+    (Docs RC, prod-1.7.38), and TEMAlign then only reported "No Assemble mask".
+    """
+    try:
+        mask_filter = filter_node.GetMaskFilter(filter_node.MaskName or filter_node.DefaultMaskName)
+        if mask_filter is not None and mask_filter.HasImageset and any(True for _ in mask_filter.Imageset.Images):
+            return ""
+    except Exception:  # The hint only adds to the error: never replace the error with a failure to explain it.
+        return ""
+    section = filter_node.FindParent('Section')
+    number = getattr(section, 'Number', '?')
+    return (f". Section {number} has no assembled mask at any level, so its Assemble did not finish: TEMBuild "
+            f"stops a section at Assemble when a tile cannot be read. Fix or remove the tile TEMBuild named for "
+            f"section {number}, re-run TEMBuild, then TEMAlign")
+
+
 def GetOrCreateRegistrationImageNodes(filter_node: FilterNode, downsample: float,
                                       get_mask: bool, logger=None):
     """Retrieves or creates image nodes and their corresponding mask nodes for a given filter at a specified downsample level.
@@ -649,7 +669,8 @@ def GetOrCreateRegistrationImageNodes(filter_node: FilterNode, downsample: float
             raise
         except NornirUserException as e:
             raise MissingMaskError(
-                f"No Assemble mask for {filter_node.FullPath} at downsample {downsample}: {e}") from e
+                f"No Assemble mask for {filter_node.FullPath} at downsample {downsample}: {e}"
+                f"{_assemble_unfinished_hint(filter_node)}") from e
         if not _validate_node(mask_image_node, "Mask image", filter_node.FullPath):
             path = mask_image_node.FullPath if mask_image_node is not None else filter_node.FullPath
             raise MissingMaskError(
