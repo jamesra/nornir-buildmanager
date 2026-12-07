@@ -2431,15 +2431,24 @@ def CalculateStosGroupWarpMeasurementImages(Parameters, stos_map_node: StosMapNo
                     WarpImageNode.SetTransform(StosTransformNode)
                     SaveRequired = True
 
-                if not (os.path.exists(WarpHistogramNode.DataFullPath)
-                        and os.path.exists(WarpHistogramNode.ImageFullPath)
+                histogram_files_exist = (os.path.exists(WarpHistogramNode.DataFullPath)
+                                         and os.path.exists(WarpHistogramNode.ImageFullPath))
+                # A node written before the bin format was recorded on it: read the file once, record the format if
+                # the file is current, rebuild it below if not.
+                if (histogram_files_exist and WarpHistogramNode.attrib.get('IntegerValues') is None
                         and _warp_histogram_has_continuous_bins(WarpHistogramNode.DataFullPath)):
+                    WarpHistogramNode.IntegerValues = str(False)  # sets the attribute and marks the node changed
+                    SaveRequired = True
+
+                if not (histogram_files_exist and WarpHistogramNode.attrib.get('IntegerValues') == str(False)):
 
                     if twarpView is None:
                         twarpView = TransformWarpView(StosTransformNode.FullPath)
 
                     h = twarpView.GenerateWarpHistogram(WarpHistogramNode.DataFullPath)
                     h.Save(WarpHistogramNode.DataFullPath)
+                    # The bin format, as in the data file, so a re-run checks the node instead of reading the file.
+                    WarpHistogramNode.IntegerValues = str(bool(h.IntegerValues))
 
                     # The data file keeps radians; the plot axis is degrees, like the warp map's colour bar.
                     plot.Histogram(TransformWarpView.WarpHistogramInDegrees(h), WarpHistogramNode.ImageFullPath,
@@ -2468,7 +2477,8 @@ def _warp_histogram_has_continuous_bins(data_path: str) -> bool:
 
     Files written before 2026-12-06 binned the angles as integers, so each of the 120 bins was one radian wider and
     they covered 0..72 degrees instead of 0..15. Those files read as IntegerValues True (stated or absent), so
-    CalculateStosGroupWarpMetrics rebuilds them; an unreadable file is rebuilt too.
+    CalculateStosGroupWarpMetrics rebuilds them; an unreadable file is rebuilt too. The stage calls this only for a
+    Histogram node without an IntegerValues attribute (written before 2026-12-07), so each old file is read once.
     """
     try:
         h = Histogram.Load(data_path)
