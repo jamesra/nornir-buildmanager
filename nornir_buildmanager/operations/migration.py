@@ -22,6 +22,8 @@ import nornir_imageregistration.files
 import nornir_shared.files
 from nornir_shared import prettyoutput
 
+from nornir_buildmanager.exceptions import NornirUserException
+
 from nornir_buildmanager.volumemanager.xcontainerelementwrapper import XContainerElementWrapper
 from nornir_buildmanager.volumemanager.xresourceelementwrapper import XResourceElementWrapper
 
@@ -201,6 +203,78 @@ def MigrateTransforms_1p2_to_1p3(transform_node, **kwargs):
 
 #-------------------------------------------------------------------
 
+#: Rigid .stos files written before this date store the angle with the opposite sign.
+ANGLE_CONVENTION_CUTOFF: datetime.datetime = datetime.datetime(2023, 11, 28)
+
+
+def RequireStosGroupMatch(block_node: volumemanager.BlockNode, StosGroupRegEx: str, **kwargs) -> None:
+    """Raise, listing the block's stos groups, when no group name matches *StosGroupRegEx*.
+
+    Matches the way RequireMatch does: ``*`` is every group, anything else is ``re.match`` on the name.
+    """
+    names = [str(group.Name) for group in block_node.findall('StosGroup')]
+    if StosGroupRegEx == '*' or any(re.match(StosGroupRegEx, name) for name in names):
+        return
+
+    raise NornirUserException(
+        f"No stos group in block {block_node.Name} matches '{StosGroupRegEx}'. "
+        f"Existing groups: {', '.join(sorted(names)) or '(none)'}")
+
+
+def _created_after_angle_change(transform_node: volumemanager.TransformNode) -> bool:
+    """True when the node's CreationDate shows it was made with the current angle convention."""
+    datestr = transform_node.attrib.get('CreationDate', None)
+    if datestr is None:
+        return False
+    try:
+        created = datetime.datetime.fromisoformat(str(datestr))
+    except ValueError:
+        return False
+    return created.replace(tzinfo=None) >= ANGLE_CONVENTION_CUTOFF
+
+
+def _is_rigid_stos(filename: str) -> bool:
+    """True when the .stos file holds a rigid transform (the only kind the angle migration changes)."""
+    obj = nornir_imageregistration.files.StosFile.Load(filename)
+    if obj.Transform is None:
+        return False
+    transform = nornir_imageregistration.transforms.LoadTransform(obj.Transform, pixelSpacing=1)
+    return isinstance(transform, nornir_imageregistration.transforms.Rigid)
+
+
+def RefuseUnprovenAngleReversal(stos_group_node: volumemanager.StosGroupNode, Type: str, **kwargs) -> None:
+    """Refuse the angle migration for a group holding a rigid .stos the stage would flip but cannot prove unmigrated.
+
+    reverse_angle_for_rigid_transforms decides by file mtime only, so a migrated file restored with an old mtime
+    would be negated a second time. Neither the .stos file nor its XML node records that the angle was already
+    negated (the migration rewrites the file and its Checksum; CreationDate is kept), so no file the mtime rule
+    would flip can be proven unmigrated. A node whose CreationDate is on or after the cutoff was written with the
+    current convention and is skipped.
+    """
+    cutoff = ANGLE_CONVENTION_CUTOFF.timestamp()
+    unproven: list[str] = []
+    for transform_node in stos_group_node.findall(f"SectionMappings/Transform[@Type='{Type}']"):
+        if _created_after_angle_change(transform_node):
+            continue
+        path = transform_node.FullPath
+        try:
+            if os.stat(path).st_mtime >= cutoff:
+                continue
+        except FileNotFoundError:
+            continue
+        if _is_rigid_stos(path):
+            unproven.append(path)
+
+    if not unproven:
+        return
+
+    raise NornirUserException(
+        f"RepairStosAngles refused, nothing was changed: {len(unproven)} rigid .stos file(s) in stos group "
+        f"{stos_group_node.Name} were last modified before {ANGLE_CONVENTION_CUTOFF:%Y-%m-%d}, but nothing records "
+        "whether their angle was already negated, so negating them could flip a migrated file back. "
+        "Check each file by hand (e.g. overlay the pair) before migrating:\n  " + "\n  ".join(unproven))
+
+
 def reverse_angle_for_rigid_transforms(filename: str) -> tuple[bool, nornir_imageregistration.transforms.Rigid | None]:
     """"If the transform is a rigid transform, then we need to invert the angle if it is older than 11/28/2023"""
 
@@ -245,6 +319,9 @@ def ReverseRigidTransformAngles(transform_node: nornir_buildmanager.volumemanage
     :param kwargs:
     :return:
     """
+    if _created_after_angle_change(transform_node):
+        return None  # Written with the current convention, whatever its file's mtime says
+
     original_checksum = transform_node.Checksum
 
     try:

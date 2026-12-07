@@ -1848,19 +1848,23 @@
         </Iterate>
     </Pipeline>
 
-    <Pipeline Name="RepairStosAngles" Help="Negate angles for .stos files created before Dec 1st 2023">
+    <Pipeline Name="RepairStosAngles" Help="Negate angles for rigid .stos files created before Nov 28th 2023.  Nothing records whether a file was already migrated (only its modification time hints at it), so the stage refuses, listing the files, whenever a group holds a rigid .stos it would flip; files whose transform node was created after the change are left alone.">
         <Arguments>
             <Argument flag="-Block" default="*" dest="BlockRegEx" type="str"
                       help="Block to examine the StosGroup within" required="False"/>
             <Argument flag="-StosGroup" dest="StosGroup" type="str"
-                      help="Name of the StosGroup" default="*" required="False"/>
+                      help="Regular expression for the StosGroup names; * is every group.  A pattern that matches no group stops the pipeline and lists the groups." default="*" required="False"/>
             <Argument flag="-Type" dest="Type" type="str"
                       help="Type of transform" default="Brute" required="False"/>
         </Arguments>
         <Iterate VariableName="BlockNode" XPath="Block" Validate="False">
             <RequireMatch Attribute="Name" RegEx="#BlockRegEx"/>
-            <Iterate VariableName="SectionMappingNode"
-                     XPath="StosGroup[@Name='#StosGroup']" Validate="False">
+            <PythonCall Function="migration.RequireStosGroupMatch" block_node="#BlockNode"
+                        StosGroupRegEx="#StosGroup"/>
+            <Iterate VariableName="SectionMappingNode" XPath="StosGroup" Validate="False">
+                <RequireMatch Attribute="Name" RegEx="#StosGroup"/>
+                <PythonCall Function="migration.RefuseUnprovenAngleReversal"
+                            stos_group_node="#SectionMappingNode" Type="#Type"/>
                 <Iterate VariableName="transform_node"
                          XPath="SectionMappings/Transform[@Type='#Type']" Validate="False">
                     <PythonCall Function="migration.ReverseRigidTransformAngles"
