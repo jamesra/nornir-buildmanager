@@ -482,7 +482,8 @@ def InitLogging(buildArgs):
     """Initialize persistent logging for the current command invocation.
 
     Logging writes through ``nornir_shared.misc.SetupLogging``. When a
-    ``volumepath`` is present, file logs go under ``<volumepath>/logs``.
+    ``volumepath`` is present, file logs go under ``<volumepath>/logs``, a
+    relative volume path resolved against the working directory.
     ``-debug`` sets the level to DEBUG; otherwise WARN is used.
     """
     #    nornir_shared.Misc.RunWithProfiler('Execute()', "C:/Temp/profile.pr")
@@ -494,7 +495,8 @@ def InitLogging(buildArgs):
     (args, extraargs) = parser.parse_known_args(buildArgs)
 
     if 'volumepath' in args and args.volumepath:
-        log_dir = os.path.join(args.volumepath, 'logs')
+        # Absolute: SetupLogging puts a relative OutputPath under TESTOUTPUTPATH or the temp dir, not the volume.
+        log_dir = os.path.join(os.path.abspath(args.volumepath), 'logs')
         if _GetFromNamespace(args, 'debug', False):
             SetupLogging(OutputPath=log_dir, Level=logging.DEBUG)
         else:
