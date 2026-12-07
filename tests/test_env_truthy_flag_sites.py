@@ -87,7 +87,9 @@ def test_skip_mosaic_plots_flag(monkeypatch: pytest.MonkeyPatch, value: str | No
             diagnostics.PlotMosaicOverlaps(channel, 'Grid', 'overlaps')
 
 
-def test_headless_skips_mosaic_plots_before_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_headless_does_not_skip_mosaic_plots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SVG is written through an Agg figure, so headless still plots (Docs RC, 2026-12-06)."""
     monkeypatch.setattr(ir_headless, 'is_headless', lambda: True)
     monkeypatch.delenv(SKIP_MOSAIC_PLOTS_ENV, raising=False)
-    assert diagnostics.PlotMosaicOverlaps(_StubChannel(), 'Grid', 'overlaps') is None
+    with pytest.raises(_TransformLookupReached):
+        diagnostics.PlotMosaicOverlaps(_StubChannel(), 'Grid', 'overlaps')

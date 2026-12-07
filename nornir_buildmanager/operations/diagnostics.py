@@ -208,13 +208,11 @@ def PlotMosaicOverlaps(ChannelNode, Transform: str, OutputFilename: str, Downsam
                        Filter: str | None = None, ShowFeatureScores: bool = False,
                        label_overlaps=False, **kwargs):
     """
-    Plot the tile overlaps of a layout
+    Plot the tile overlaps of a layout to an SVG file.
+
+    Runs headless too (NORNIR_HEADLESS, the build appliance): plot_tile_overlaps saves through its own Agg figure
+    and never opens a window. NORNIR_SKIP_MOSAIC_PLOTS skips the plot.
     """
-    import nornir_imageregistration.headless as ir_headless
-
-    if ir_headless.is_headless():
-        return None
-
     if env_is_truthy("NORNIR_SKIP_MOSAIC_PLOTS"):
         return None
 
