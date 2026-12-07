@@ -108,7 +108,7 @@ def RemoveChannelChildNode(Node: XResourceElementWrapper, IgnoreLock: bool = Fal
 
     A node inside a filter (image, tile pyramid, tileset) is kept when that filter is locked. A FilterNode, or a node
     directly under a channel such as a transform, has no enclosing filter; only its own lock applies. ``IgnoreLock``
-    skips both checks, but ``Clean`` still refuses to delete a node whose own lock is set.
+    skips both checks and clears the node's own lock first, because ``Clean`` refuses to delete a locked node.
 
     :return: The node's parent, for the pipeline to save, when removal was attempted; None when a lock kept it.
     """
@@ -120,9 +120,12 @@ def RemoveChannelChildNode(Node: XResourceElementWrapper, IgnoreLock: bool = Fal
             prettyoutput.Log(f"Filter Locked. Ignoring: {Node.FullPath}")
             return None
 
-    if Node.Locked and not IgnoreLock:
-        prettyoutput.Log(f"Node Locked. Ignoring: {Node.FullPath}")
-        return None
+    if Node.Locked:
+        if not IgnoreLock:
+            prettyoutput.Log(f"Node Locked. Ignoring: {Node.FullPath}")
+            return None
+        prettyoutput.Log(f"Node Locked, removing anyway (-IgnoreLock): {Node.FullPath}")
+        Node.Locked = False
 
     prettyoutput.Log(f"Removing {Node.FullPath}")
     Node.Clean()
