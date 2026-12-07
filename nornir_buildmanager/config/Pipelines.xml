@@ -418,6 +418,13 @@
             <Argument flag="-OutputFilter" dest="NewName" help="New filter name to assign (exact value)"
                       required="True"/>
         </Arguments>
+        <!-- Check every filter to be renamed before renaming any: a channel that already has the new name (filter or
+             folder) stops the run with nothing changed.  Not validated, so the check itself removes nothing. -->
+        <Iterate VariableName="FilterNode"
+                 XPath="Block/Section/Channel/Filter[@Name='#InputFilter']" Validate="False">
+            <PythonCall Function="general.CheckFilterRenameTarget" FilterNode="#FilterNode"
+                        NewName="#NewName"/>
+        </Iterate>
         <Iterate VariableName="FilterNode"
                  XPath="Block/Section/Channel/Filter[@Name='#InputFilter']">
             <PythonCall Function="general.Rename" OldNode="#FilterNode"

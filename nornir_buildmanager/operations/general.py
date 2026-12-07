@@ -9,6 +9,7 @@ import os
 import shutil
 
 import nornir_buildmanager
+from nornir_buildmanager.exceptions import NornirUserException
 from nornir_buildmanager.volumemanager import XElementWrapper, XResourceElementWrapper, FilterNode
 from nornir_shared import *
 
@@ -19,6 +20,35 @@ def Rename(OldNode, NewName, **kwargs):
         return OldNode.Parent
 
     return None
+
+
+def CheckFilterRenameTarget(FilterNode: FilterNode, NewName: str, **kwargs) -> None:
+    """Refuse to rename *FilterNode* to *NewName* when its channel already has that name or folder.
+
+    RenameFilter renames the filter before MovePath finds the destination folder taken, so a collision left two
+    filters with one name, images renamed after the other filter and renamed .stos files (Docs RC, 2026-12-06).
+    RenameFilter runs this over every filter it would rename before it changes anything. A section that has
+    *NewName* but not the old filter is not a collision: the rename just leaves it alone.
+    """
+    if FilterNode.Name == NewName:
+        return
+
+    channel = FilterNode.FindParent('Channel')
+    if channel is None:
+        return
+
+    for sibling in channel.findall('Filter'):
+        if sibling is not FilterNode and sibling.Name == NewName:
+            raise NornirUserException(
+                f"RenameFilter refused, nothing was changed: {channel.FullPath} already has a filter named "
+                f"{NewName} beside {FilterNode.Name}. Remove or rename one of them first.")
+
+    if FilterNode.Path != NewName:
+        target = os.path.join(channel.FullPath, NewName)
+        if os.path.isfile(target) or (os.path.isdir(target) and any(os.scandir(target))):
+            raise NornirUserException(
+                f"RenameFilter refused, nothing was changed: {target} already exists on disk, so filter "
+                f"{FilterNode.Name} in {channel.FullPath} cannot move there. Move that folder out of the volume first.")
 
 
 def MovePath(Node, NewPath: str, **kwargs):
