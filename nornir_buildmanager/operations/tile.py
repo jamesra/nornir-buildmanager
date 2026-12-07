@@ -2590,6 +2590,10 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
         """Get or create the tileset node for the filter"""
         tile_set_node = nornir_buildmanager.volumemanager.TilesetNode.Create() if new_node is None else new_node
         [added, tile_set_node] = filter_node.UpdateOrAddChildByAttrib(tile_set_node, 'Path')
+        if added:
+            # A cleaned tileset added back is a new build: without a new date it stays older than its transform, so
+            # every later run rebuilt it (Docs RC, prod-1.7.38, 2026-12-07).
+            tile_set_node.attrib['CreationDate'] = XElementWrapper.__GetCreationTimeString__()
         return added, tile_set_node
 
     tile_set_node = nornir_buildmanager.volumemanager.TilesetNode.Create()
