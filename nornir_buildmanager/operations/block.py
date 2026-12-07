@@ -4355,6 +4355,9 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
         prettyoutput.LogErr(message)
         raise NornirUserException(message)
 
+    if _record_edited_input_transforms("SliceToVolume", InputStosGroupNode):
+        (yield InputStosGroupNode)
+
     (AddedGroupNode, OutputGroupNode) = block_node.GetOrCreateStosGroup(OutputGroupFullname,  # type: ignore[union-attr]
                                                                         InputStosGroupNode.Downsample)
     # One save per transform rewrote this group's VolumeData.xml (and its SQLite shadow)
@@ -4560,6 +4563,14 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                     # This maps directly to the origin, add it to the output stos group
                     # Files.RemoveOutdatedFile(MappedToControlTransform.FullPath, OutputTransform.FullPath )
 
+                    # The copy was only made when missing, so a changed input never replaced it.
+                    if not input_matched and os.path.exists(OutputTransform.FullPath):
+                        if OutputTransform.Locked:
+                            Logger.info(" %s: input changed but output is locked, keeping %s",
+                                        logStr, OutputTransform.Path)
+                        else:
+                            _remove_stos_output_files(OutputTransform.FullPath)
+
                     if not os.path.exists(OutputTransform.FullPath):
                         try:
                             _raise_if_stos_path_nonfinite(
@@ -4607,6 +4618,10 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                         and not blend.is_matched(OutputTransform, use_chain_linear)):
                     Logger.info(" %s: Linear blend parameters changed %s" % (logStr, OutputTransform.Path))
                     needs_rebuild = True
+
+                if needs_rebuild and OutputTransform.Locked and os.path.exists(OutputTransform.FullPath):
+                    Logger.info(" %s: inputs changed but output is locked, keeping %s", logStr, OutputTransform.Path)
+                    needs_rebuild = False
 
                 control_to_volume_unblended_path = (
                     SectionToUnblendedPathMap.get(ControlToVolumeTransformKey, ControlToVolumeTransform.FullPath)
@@ -5036,6 +5051,38 @@ def _clean_input_transform_missing_on_disk(stage: str, input_transform_node: Tra
     return True
 
 
+def _record_edited_input_transforms(stage: str, input_group: StosGroupNode) -> bool:
+    """Store the current checksum of each input .stos modified since its node was last validated.
+
+    Outputs record their input's ``Checksum`` attribute (InputTransformHandler.SetTransform) and are rebuilt when it
+    differs (IsInputTransformMatched). That attribute is cached when the stage writing the input saves it, so an
+    input edited in place (a control point moved in Pyre) kept its old value and every output built from the old
+    file looked current: Docs RC, 1.7.35 (2026-12-06), SliceToVolumeLinear1 not rebuilt after a SliceToVolume1 edit.
+    A file is read only when its mtime differs from the node's ValidationTime (the mtime seen at the last read), so
+    a rerun without edits reads none. Equality rather than FileSystemModifiedSinceLastValidation, whose SMB skew
+    deadband would miss an edit saved within seconds of the last run. Returns True when an attribute changed and
+    ``input_group`` must be saved.
+    """
+    logger = logging.getLogger(__name__ + '.' + stage)
+    changed = False
+    for input_transform_node in iter_stos_group_transforms(input_group):
+        if not os.path.exists(input_transform_node.FullPath):
+            continue  # The stage cleans it (_clean_input_transform_missing_on_disk).
+        validated = input_transform_node._as_utc_aware(input_transform_node.ValidationTime)
+        if input_transform_node.LastFileSystemModificationTime == validated:
+            continue
+        stored = input_transform_node.attrib.get('Checksum')
+        input_transform_node.ResetChecksum()
+        input_transform_node.UpdateValidationTime()
+        changed = True
+        if stored is not None and stored != input_transform_node.attrib.get('Checksum'):
+            message = (f"{stage}: input .stos changed since it was written, outputs built from it will be rebuilt: "
+                       f"{input_transform_node.FullPath}")
+            logger.info(message)
+            prettyoutput.Log(message)
+    return changed
+
+
 def ScaleStosGroup(InputStosGroupNode: StosGroupNode, OutputDownsample: int, OutputGroupName: str,
                    UseMasks: bool | None = None,
                    workers: int | None = None,
@@ -5231,7 +5278,7 @@ def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str
     # Transforms that could not be written; raised together at the end so the stage exits non-zero (RC1 2026-12-01).
     failures: list[str] = []
 
-    input_cleaned = False
+    input_cleaned = _record_edited_input_transforms("LinearBlendStosGroup", InputStosGroupNode)
     for InputTransformNode in iter_stos_group_transforms(InputStosGroupNode):
         if _clean_input_transform_missing_on_disk("LinearBlendStosGroup", InputTransformNode):
             input_cleaned = True
@@ -5267,7 +5314,10 @@ def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str
         if not stosNode_added:
             if not (output_stos_node.IsInputTransformMatched(InputTransformNode)
                     and _linear_blend_params_matched(output_stos_node, blend)):
-                if _no_delete_mod.is_no_delete():
+                if output_stos_node.Locked and os.path.exists(output_stos_node.FullPath):
+                    prettyoutput.Log(f'LinearBlendStosGroup: input changed but output is locked, keeping: '
+                                     f'{output_stos_node.FullPath}')
+                elif _no_delete_mod.is_no_delete():
                     if os.path.exists(output_stos_node.FullPath):
                         prettyoutput.Log(
                             f'NO-DELETE WOULD_HAVE_REGENERATED: {output_stos_node.FullPath} '
