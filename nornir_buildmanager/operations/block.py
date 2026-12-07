@@ -2645,37 +2645,84 @@ def _pick_best_mean_transform(task_list, Logger):
     return winning_transform
 
 
-def _pick_best_pair_zncc_transform(group_node: StosGroupNode, mapped: int,
-                                   candidates: list[tuple[int, list[TransformNode]]],
-                                   logger: logging.Logger) -> TransformNode | None:
-    """Return the candidate transform with the highest pair ZNCC, or None when a candidate cannot be scored.
+#: Downsample of the images SelectBestRegistrationChain scores candidate pairs on (Stos-overlay-contrast rule).
+CHAIN_SCORE_IMAGE_DOWNSAMPLE: int = 32
+#: Filters whose images candidate pairs are scored on, in order of preference; never Blob.
+CHAIN_SCORE_FILTERS: tuple[str, ...] = ('Leveled', 'Quantized')
 
-    Scores come from the group's ``stos_quality.json`` when fresh, as ScoreStosGroupQuality writes them, and are
-    computed and saved there otherwise. One INFO line lists every candidate's score.
+
+def _chain_score_level(stos_downsample: int) -> tuple[int, int]:
+    """(image downsample, shrink) to score a .stos of ``stos_downsample`` on: ds32 images reduced to the .stos's
+    downsample (a ds64 brute is scored on ds32 images shrunk by 2), or the .stos's own level when it is finer."""
+    if stos_downsample >= CHAIN_SCORE_IMAGE_DOWNSAMPLE and stos_downsample % CHAIN_SCORE_IMAGE_DOWNSAMPLE == 0:
+        return CHAIN_SCORE_IMAGE_DOWNSAMPLE, stos_downsample // CHAIN_SCORE_IMAGE_DOWNSAMPLE
+    return stos_downsample, 1
+
+
+def _chain_score_images(block_node: BlockNode, section: int, channel: str, downsample: int) -> tuple[str, str]:
+    """Paths of a section's Leveled (else Quantized) image and its Assemble mask at ``downsample``.
+
+    Raises ValueError naming what is missing. Does not generate images.
     """
-    group_folder = group_node.FullPath
-    cache = stos_quality.load_quality_cache(group_folder)
-    any_computed = False
+    section_node = block_node.GetSection(section)
+    if section_node is None:
+        raise ValueError(f"section {section} is not in the block")
+    channel_node = section_node.GetChannel(channel)
+    if channel_node is None:
+        raise ValueError(f"section {section} has no channel {channel}")
+    for filter_name in CHAIN_SCORE_FILTERS:
+        filter_node = channel_node.GetFilter(filter_name)
+        image = filter_node.GetImage(downsample) if filter_node is not None else None
+        if image is None:
+            continue
+        mask = filter_node.GetMaskImage(downsample)  # type: ignore[union-attr]
+        if mask is None:
+            raise ValueError(f"section {section} {filter_name} has no mask image at downsample {downsample}")
+        return image.FullPath, mask.FullPath
+    raise ValueError(f"section {section} has no {' or '.join(CHAIN_SCORE_FILTERS)} image at downsample {downsample}")
+
+
+def _pick_best_contrasted_ncc_transform(block_node: BlockNode, group_node: StosGroupNode, mapped: int,
+                                        candidates: list[tuple[int, list[TransformNode]]],
+                                        logger: logging.Logger) -> TransformNode | None:
+    """Return the candidate transform with the highest contrasted masked NCC, or None when none can be scored.
+
+    Each pair is scored by ``stos_quality.score_stos_contrasted`` (the Stos-overlay-contrast rule, as
+    ``score_stos.py``) on the sections' Leveled or Quantized images and Assemble masks. A candidate that cannot be
+    scored (missing image or mask, images that do not fit the .stos, no overlap) gets a WARNING naming the reason and
+    is never chosen over a scored one. One INFO line lists every candidate's score.
+    """
+    downsample, shrink = _chain_score_level(int(group_node.Downsample))
     scored: list[tuple[float, int, TransformNode]] = []
+    described: list[str] = []
     for control, control_transforms in sorted(candidates, key=lambda c: c[0]):
         for transform in control_transforms:
             try:
-                cache, entry, computed = stos_quality.score_stos_into_cache(group_folder, transform.FullPath,
-                                                                            cache=cache)
-                any_computed = any_computed or computed
-                scored.append((float(entry['pair_zncc']), control, transform))
-            except Exception as exc:  # noqa: BLE001 - any scoring failure falls back to the overlay mean, as before
-                logger.warning("%d -> %d: no pair ZNCC (%s); choosing the control by overlay mean instead",
-                               mapped, control, exc)
-                return None
-    if any_computed:
-        stos_quality.save_quality_cache(group_folder, cache)
+                control_image, control_mask = _chain_score_images(block_node, control, transform.ControlChannelName,  # type: ignore[arg-type]
+                                                                  downsample)
+                mapped_image, mapped_mask = _chain_score_images(block_node, mapped, transform.MappedChannelName,  # type: ignore[arg-type]
+                                                                downsample)
+                result = stos_quality.score_stos_contrasted(transform.FullPath, control_image, control_mask,
+                                                            mapped_image, mapped_mask, shrink=shrink)
+                if math.isnan(result.ncc):
+                    raise ValueError(f"the masks overlap in {stos_quality.CONTRASTED_NCC_MIN_PIXELS} pixels or fewer")
+            except stos_quality.StosInputMismatch as exc:
+                reason = f"the ds{downsample} images do not fit {transform.Path}: {exc}"
+            except Exception as exc:  # noqa: BLE001 - an unscorable candidate is reported and skipped, never fatal
+                reason = str(exc)
+            else:
+                scored.append((result.ncc, control, transform))
+                described.append(f"{control}={result.ncc:.3f} (overlap {result.overlap:.2f})")
+                continue
+            logger.warning("%d -> %d: not scored (%s); a scored control is chosen over it", mapped, control, reason)
+            described.append(f"{control}=n/a")
+
     if not scored:
+        logger.warning("%d: no candidate control could be scored by contrasted NCC; choosing by overlay mean", mapped)
         return None
 
     _, best_control, best_transform = max(scored, key=lambda s: s[0])
-    logger.info("%d: pair ZNCC by control %s; chose %d", mapped,
-                ", ".join(f"{control}={score:.3f}" for score, control, _ in scored), best_control)
+    logger.info("%d: contrasted NCC by control %s; chose %d", mapped, ", ".join(described), best_control)
     return best_transform
 
 
@@ -2789,11 +2836,12 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
                 WinningTransform = PotentialTransforms[0][1][0]
             else:
                 # The overlay mean below measures how dark the overlay is, which the control image's own brightness
-                # dominates: 691 chose the damaged, darker 693 (Docs RC, 2026-12-07). Choose by
-                # pair ZNCC, the score ScoreStosGroupQuality records, and use the overlay mean only when a
-                # candidate cannot be scored.
-                WinningTransform = _pick_best_pair_zncc_transform(InputGroupNode, mappedSection, PotentialTransforms,
-                                                                  Logger)
+                # dominates: 691 chose the damaged, darker 693 (Docs RC, 2026-12-07), and RC2 1227 the torn 1226.
+                # Choose by contrasted masked NCC on Leveled images (Stos-overlay-contrast rule); raw ZNCC on the
+                # Blob images kept weaker pairs (RC2 920, 1215). The overlay mean is used only when no candidate can
+                # be scored.
+                WinningTransform = _pick_best_contrasted_ncc_transform(block_node, InputGroupNode, mappedSection,  # type: ignore[arg-type]
+                                                                       PotentialTransforms, Logger)
             if WinningTransform is None and not single_candidate:
                 TaskList = []
                 for (controlSection, Transforms) in PotentialTransforms:

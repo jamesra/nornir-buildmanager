@@ -1,25 +1,29 @@
-"""SelectBestRegistrationChain chooses between candidate controls by pair ZNCC, not by overlay brightness.
+"""SelectBestRegistrationChain chooses between candidate controls by contrasted masked NCC, not overlay brightness.
 
 Docs RC (2026-12-07, synthetic 690-698, center 694, fake damage on 692, 693 and 697, -NumAdjacentSections 2):
 691 chose the damaged 693 as its control. The stage compared the ImageMagick mean of each candidate's overlay
-PNG and took the lowest, so the darker control won whatever the registration.
+PNG and took the lowest, so the darker control won whatever the registration. On RC2-mirror 1227 chose the torn
+1226 the same way. Candidates are now scored as score_stos.py scores them (Stos-overlay-contrast rule): the
+sections' Leveled images at ds32 with their Assemble masks, high-passed and stretched over the masked tissue.
 """
 from __future__ import annotations
 
 import importlib.util
-import json
 import logging
 import os
 from typing import cast
 
 import nornir_imageregistration
 import numpy as np
+import pytest
 from nornir_imageregistration import assemble
 from numpy.typing import NDArray
+from PIL import Image
 
 from nornir_buildmanager import build
 from nornir_buildmanager.volumemanager import (
     BlockNode,
+    FilterNode,
     VolumeManager,
     XContainerElementWrapper,
 )
@@ -30,29 +34,41 @@ assert _spec is not None and _spec.loader is not None
 _fixture = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_fixture)
 
-SIZE = 96
-SOUND, DAMAGED = 692, 693
+SIZE = 128
+MAPPED, SOUND, OTHER = 691, 692, 693
+#: Columns of the torn section's mask that hold tissue.
+TORN_STRIP = 24
 
 
 def _texture(rng: np.random.Generator) -> NDArray[np.float32]:
-    """Smooth random texture in [0.3, 0.9], standing in for tissue."""
+    """Blocky random texture in [0.3, 0.9], standing in for tissue."""
     noise = rng.random((SIZE // 8, SIZE // 8)).astype(np.float32)
-    texture = np.kron(noise, np.ones((8, 8), dtype=np.float32))
-    return 0.3 + 0.6 * texture
+    return 0.3 + 0.6 * np.kron(noise, np.ones((8, 8), dtype=np.float32))
 
 
-def _write_images(folder: str) -> dict[int, str]:
-    """691 and 692 show the same tissue; 693 is damaged: dark and unrelated."""
+def _images(damage: str) -> dict[int, tuple[NDArray[np.floating], NDArray[np.bool_]]]:
+    """691 and 692 show the same tissue with full masks; 693 is ``dark`` (dim, unrelated) or ``torn`` (unrelated
+    tissue in a narrow strip, the rest masked out)."""
     rng = np.random.default_rng(1)
     tissue = _texture(rng)
-    images = {691: tissue + 0.02 * rng.random(tissue.shape, dtype=np.float32),
-              SOUND: tissue + 0.02 * rng.random(tissue.shape, dtype=np.float32),
-              DAMAGED: 0.15 * rng.random(tissue.shape, dtype=np.float32)}
-    paths: dict[int, str] = {}
-    for number, image in images.items():
-        paths[number] = os.path.join(folder, f'{number}.png')
-        nornir_imageregistration.SaveImage(paths[number], np.clip(image, 0, 1))
-    return paths
+    full = np.ones((SIZE, SIZE), dtype=bool)
+    out = {MAPPED: (tissue + 0.02 * rng.random(tissue.shape, dtype=np.float32), full),
+           SOUND: (tissue + 0.02 * rng.random(tissue.shape, dtype=np.float32), full)}
+    if damage == 'dark':
+        out[OTHER] = (0.15 * rng.random(tissue.shape, dtype=np.float32), full)
+    else:
+        strip = np.zeros((SIZE, SIZE), dtype=bool)
+        strip[:, :TORN_STRIP] = True
+        out[OTHER] = (np.where(strip, _texture(rng), 0).astype(np.float32), strip)
+    return out
+
+
+def _add_image(filter_node: FilterNode, number: int, image: NDArray[np.floating]) -> str:
+    """Register ``image`` as the filter's 8-bit ds32 level, write it where the node expects it, return its path."""
+    node = filter_node.Imageset.GetOrCreateImage(32, Path=f'{number:04d}_TEM_{filter_node.Name}.png',
+                                                 GenerateData=False)
+    Image.fromarray((255 * np.clip(image, 0, 1)).astype(np.uint8)).save(node.FullPath)
+    return node.FullPath
 
 
 def _stos_text(control_png: str, mapped_png: str) -> str:
@@ -61,54 +77,93 @@ def _stos_text(control_png: str, mapped_png: str) -> str:
             f"Rigid2DTransform_double_2_2 vp 3 0 0 0 fp 2 {SIZE / 2:g} {SIZE / 2:g}\n")
 
 
-def _make_volume(base: str) -> str:
-    """Sections 690-694; 691 may register to 692 (sound) or 693 (damaged); FinalStosMap is empty."""
+def _make_volume(base: str, damage: str, without_leveled: tuple[int, ...] = ()) -> str:
+    """Sections 690-694 with Leveled and Mask images at ds32; 691 may register to 692 (sound) or 693 (damaged).
+
+    Sections in ``without_leveled`` get no Leveled image. FinalStosMap is empty.
+    """
     path = os.path.join(base, 'vol')
-    images = _write_images(base)
+    images = _images(damage)
+    leveled_paths: dict[int, str] = {}
     volume = cast(XContainerElementWrapper, VolumeManager.Load(path, Create=True))
     _, block = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
     for number in range(690, 695):
         _fixture._section(block, number)
+        if number not in images:
+            continue
+        channel = block.GetSection(number).GetChannel('TEM')
+        leveled = channel.GetFilter('Leveled')
+        _, mask = leveled.GetOrCreateMaskFilter()
+        image, tissue = images[number]
+        leveled_paths[number] = _add_image(leveled, number, image)
+        _add_image(mask, number, tissue.astype(np.float32))
     _, group = block.GetOrCreateStosGroup('StosBrute32', 32)
     potential = block.GetOrCreateStosMap('PotentialRegistrationChain')
     potential.CenterSection = 694
-    for control in (SOUND, DAMAGED):
-        _fixture._transform(group, 691, control)
-        (transform,) = group.TransformsForMapping(691, control)
+    for control in (SOUND, OTHER):
+        _fixture._transform(group, MAPPED, control)
+        (transform,) = group.TransformsForMapping(MAPPED, control)
         with open(transform.FullPath, 'w') as f:
-            f.write(_stos_text(images[control], images[691]))
-        potential.AddMapping(control, 691)
+            f.write(_stos_text(leveled_paths[control], leveled_paths[MAPPED]))
+        potential.AddMapping(control, MAPPED)
     VolumeManager.Save(volume)
+    for number in without_leveled:
+        os.remove(leveled_paths[number])
     return path
 
 
-def test_sound_control_wins_over_a_darker_damaged_one(tmp_path, caplog) -> None:
-    volume_dir = _make_volume(str(tmp_path))
+def _select(volume_dir: str) -> dict[int, set[int]]:
+    build.Execute([volume_dir, '-debug', 'SelectBestRegistrationChain', '-StosGroup', 'StosBrute',
+                   '-Downsample', '32', '-InputStosMap', 'PotentialRegistrationChain',
+                   '-OutputStosMap', 'FinalStosMap'])
+    stos_map = VolumeManager.Load(volume_dir).find("Block/StosMap[@Name='FinalStosMap']")
+    return {int(m.Control): set(m.Mapped) for m in stos_map.Mappings}
+
+
+@pytest.mark.parametrize('damage', ['dark', 'torn'])
+def test_sound_control_wins_over_a_damaged_one(tmp_path, caplog, damage: str) -> None:
+    """A dark or torn (low overlap, low NCC) candidate loses to the sound one, and one INFO line scores both."""
+    volume_dir = _make_volume(str(tmp_path), damage)
 
     with caplog.at_level(logging.INFO):
-        build.Execute([volume_dir, '-debug', 'SelectBestRegistrationChain', '-StosGroup', 'StosBrute',
-                       '-Downsample', '32', '-InputStosMap', 'PotentialRegistrationChain',
-                       '-OutputStosMap', 'FinalStosMap'])
+        assert _select(volume_dir) == {SOUND: {MAPPED}}
 
-    volume = VolumeManager.Load(volume_dir)
-    stos_map = volume.find("Block/StosMap[@Name='FinalStosMap']")
-    assert {int(m.Control): set(m.Mapped) for m in stos_map.Mappings} == {SOUND: {691}}
-    scores = [r.getMessage() for r in caplog.records if 'pair ZNCC by control' in r.getMessage()]
-    assert scores and f"chose {SOUND}" in scores[0]
-    group_folder = volume.find("Block/StosGroup[@Name='StosBrute32']").FullPath
-    with open(os.path.join(group_folder, 'stos_quality.json')) as f:
-        assert len(json.load(f)['entries']) == 2
+    lines = [r.getMessage() for r in caplog.records if 'contrasted NCC by control' in r.getMessage()]
+    assert len(lines) == 1 and f"chose {SOUND}" in lines[0]
+    assert f"{SOUND}=" in lines[0] and f"{OTHER}=" in lines[0]
+    assert not os.path.exists(os.path.join(str(tmp_path), 'vol', 'TEM', 'StosBrute32', 'stos_quality.json'))
+
+
+def test_unscorable_candidate_is_not_chosen_over_a_scored_one(tmp_path, caplog) -> None:
+    """The sound control has no Leveled image: WARNING naming it, and the scorable (damaged) one is chosen."""
+    volume_dir = _make_volume(str(tmp_path), 'dark', without_leveled=(SOUND,))
+
+    with caplog.at_level(logging.INFO):
+        assert _select(volume_dir) == {OTHER: {MAPPED}}
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(f"{MAPPED} -> {SOUND}: not scored" in w and 'no Leveled or Quantized image' in w for w in warnings)
+
+
+def test_no_scorable_candidate_falls_back_to_overlay_mean(tmp_path, caplog) -> None:
+    """With no Leveled image for 691 neither candidate can be scored: WARNING, then the old overlay-mean rule."""
+    volume_dir = _make_volume(str(tmp_path), 'dark', without_leveled=(MAPPED,))
+
+    with caplog.at_level(logging.INFO):
+        _select(volume_dir)
+
+    assert any('no candidate control could be scored' in r.getMessage() and r.levelno == logging.WARNING
+               for r in caplog.records)
 
 
 def test_overlay_mean_prefers_the_darker_damaged_control(tmp_path) -> None:
     """The cause: the old rule (lowest overlay mean) picks the damaged control."""
-    volume_dir = _make_volume(str(tmp_path))
-    volume = VolumeManager.Load(volume_dir)
-    group = volume.find("Block/StosGroup[@Name='StosBrute32']")
+    volume_dir = _make_volume(str(tmp_path), 'dark')
+    group = VolumeManager.Load(volume_dir).find("Block/StosGroup[@Name='StosBrute32']")
     means: dict[int, float] = {}
-    for control in (SOUND, DAMAGED):
-        (transform,) = group.TransformsForMapping(691, control)
+    for control in (SOUND, OTHER):
+        (transform,) = group.TransformsForMapping(MAPPED, control)
         overlay = os.path.join(str(tmp_path), f'overlay_{control}.png')
         assemble.WriteStosPreviewImages(transform.FullPath, overlay_path=overlay)
         means[control] = float(np.mean(nornir_imageregistration.LoadImage(overlay)))
-    assert means[DAMAGED] < means[SOUND]
+    assert means[OTHER] < means[SOUND]
