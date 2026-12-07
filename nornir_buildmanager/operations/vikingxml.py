@@ -999,8 +999,8 @@ def _MismatchedAttributes(volumeElement, aboutElement) -> list[str]:
     """Names of the attributes both elements have, with different values (why ElementsEqual is False)."""
     if not aboutElement.hasAttributes():
         return []
-    return [name for name in aboutElement.attributes.keys()
-            if volumeElement.hasAttribute(name) and volumeElement.getAttribute(name) != aboutElement.getAttribute(name)]
+    return [name for name, value in aboutElement.attributes.items()
+            if volumeElement.hasAttribute(name) and volumeElement.getAttribute(name) != value]
 
 
 # Compare the attributes of two elements and return true if they match
