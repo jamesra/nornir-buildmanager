@@ -1560,6 +1560,9 @@ def _ensure_tile_level_on_disk(tile_pyramid: Any, level: int, logger: logging.Lo
     level_dir = os.path.join(tile_pyramid.FullPath, level_format % level)
     source = tile_pyramid.MoreDetailedLevel(level) if tile_pyramid.HasLevels else None
     expected = _count_tile_images(source.FullPath, image_ext) if source is not None else 0
+    # The source level can be short too (a tile deleted as corrupt, Docs RC prod-1.7.38): the pyramid's tile count
+    # is the floor, so a level missing a tile in both is not taken as complete.
+    expected = max(expected, int(tile_pyramid.attrib.get('NumberOfTiles', 0)))
     found = _count_tile_images(level_dir, image_ext)
     # A level with fewer tiles than its source is partial (e.g. another process still building
     # it, or an interrupted build); BuildTilePyramids fills in only the missing tiles.
@@ -3358,7 +3361,37 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
     # they failed to generate or write to disk
     PreviouslyGeneratedOutputFiles = frozenset()
 
-    for i in range(1, len(PyramidLevels)):
+    # Tiles this call wrote into the level above: their tiles in this level were built from the old source (or
+    # are missing) and are rebuilt, whatever the level's sample check says.
+    WrittenToUpLevel: frozenset[str] = frozenset()
+
+    # The first level is the source of the others. When it is short of the pyramid's tiles (a tile deleted as
+    # corrupt), start from the next finer level so the missing tiles are rebuilt rather than left out of every
+    # level below. The listing is reused as the first level's source listing, so a complete pyramid lists nothing
+    # extra.
+    FirstSourceListing: tuple[str, frozenset[str]] | None = None
+    while len(PyramidLevels) > 1:
+        first_dir = os.path.join(InputPyramidFullPath, LevelFormatStr % PyramidLevels[0])
+        FirstSourceListing = (first_dir, _image_basenames_in_dir(first_dir, PyramidNode.ImageFormatExt))
+        if len(FirstSourceListing[1]) >= PyramidNode.NumberOfTiles:
+            break
+        finer_level = PyramidNode.MoreDetailedLevel(PyramidLevels[0])
+        if finer_level is None:
+            break
+        prettyoutput.Log(f"{first_dir} has {len(FirstSourceListing[1])} of {PyramidNode.NumberOfTiles} tiles; "
+                         f"building it from level {finer_level.Downsample:g}")
+        PyramidLevels.insert(0, finer_level.Downsample)
+
+    i = 0
+    while True:
+        i += 1
+        if i >= len(PyramidLevels):
+            # A level that gained or changed tiles makes the same tiles of the next existing level stale (Docs RC,
+            # prod-1.7.38: 016/000.png was rebuilt and 032 kept 3 of 4 tiles). Carry on down the pyramid.
+            next_level = PyramidNode.LessDetailedLevel(PyramidLevels[-1]) if WrittenToUpLevel else None
+            if next_level is None:
+                break
+            PyramidLevels.append(next_level.Downsample)
 
         LevelHeaderPrinted = False
 
@@ -3390,17 +3423,22 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
         level_failed = False
 
         # Basename sets only — avoid full glob path lists + duplicate frozensets per level.
-        SourceFilesTask = local_thread_pool.add_task(
-            f"Get Source Files {InputTileDir}",
-            _image_basenames_in_dir, InputTileDir, PyramidNode.ImageFormatExt)
-        DestFileBaseNames = _image_basenames_in_dir(OutputTileDir, PyramidNode.ImageFormatExt)
-        SourceFileBaseNames = SourceFilesTask.wait_return()
+        if i == 1 and FirstSourceListing is not None and FirstSourceListing[0] == InputTileDir:
+            DestFileBaseNames = _image_basenames_in_dir(OutputTileDir, PyramidNode.ImageFormatExt)
+            SourceFileBaseNames = FirstSourceListing[1]
+        else:
+            SourceFilesTask = local_thread_pool.add_task(
+                f"Get Source Files {InputTileDir}",
+                _image_basenames_in_dir, InputTileDir, PyramidNode.ImageFormatExt)
+            DestFileBaseNames = _image_basenames_in_dir(OutputTileDir, PyramidNode.ImageFormatExt)
+            SourceFileBaseNames = SourceFilesTask.wait_return()
         taskList = []
 
         # Create directories if we have source files and the directories are missing
         if len(SourceFileBaseNames) > 0:
             os.makedirs(OutputTileDir, exist_ok=True)
 
+        level_is_current = False
         if (not rebuild_level and len(DestFileBaseNames) == PyramidNode.NumberOfTiles and
                 len(SourceFileBaseNames) == len(DestFileBaseNames)):
 
@@ -3410,8 +3448,10 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
             outdated = OutdatedFile(
                 os.path.join(InputTileDir, sample_name),
                 os.path.join(OutputTileDir, sample_name))
-            if outdated is not None and not outdated:
-                continue
+            level_is_current = outdated is not None and not outdated
+
+        if level_is_current and not WrittenToUpLevel:
+            continue
 
         MissingDestFiles = SourceFileBaseNames - DestFileBaseNames
 
@@ -3419,12 +3459,23 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
         ExistingDestFiles = SourceFileBaseNames.intersection(DestFileBaseNames)
         DestNeedsReplacmentTasks = []
         DestFileIsValid = []
+        WrittenToThisLevel: set[str] = set()
 
         with nornir_pools.InstrumentedThreadPoolExecutor('tile-pyramid') as executor:
             tasks = []
             if rebuild_level:
                 DestFileIsValid.extend((filename, False) for filename in ExistingDestFiles)
                 ExistingDestFiles = frozenset()
+            else:
+                # Tiles whose source this call rewrote are stale. When the sample check found the level current,
+                # trust its other tiles as the sample check always has, so only the rewritten tiles cost I/O.
+                stale = ExistingDestFiles.intersection(WrittenToUpLevel)
+                DestFileIsValid.extend((filename, False) for filename in stale)
+                if level_is_current:
+                    DestFileIsValid.extend((filename, True) for filename in ExistingDestFiles - stale)
+                    ExistingDestFiles = frozenset()
+                else:
+                    ExistingDestFiles = ExistingDestFiles - stale
             for filename in ExistingDestFiles:
                 outputFile = os.path.join(OutputTileDir, filename)
                 inputFile = os.path.join(InputTileDir, filename)
@@ -3536,6 +3587,7 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                         t.wait()  # We do this to ensure any exceptions are raised
                         RemoveSource = False
                         DestIsValid.add(t.filename)
+                        WrittenToThisLevel.add(t.filename)
                     except Exception as e:
                         RemoveSource = True
                         if t.filename in DestIsValid:
@@ -3577,6 +3629,7 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
 
         # Save the list of files we know are good as input the next iteration
         PreviouslyGeneratedOutputFiles = frozenset(DestIsValid)
+        WrittenToUpLevel = frozenset(WrittenToThisLevel)
 
         # Only a level whose every tile was written under the rule records its quantization; else it stays stale.
         if crush_target is not None and not level_failed and len(SourceFileBaseNames) > 0:
