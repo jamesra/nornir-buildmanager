@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
+from collections import Counter
 from typing import cast
 
 import nornir_imageregistration
@@ -105,6 +107,85 @@ def _lock(volume_dir: str, group: str, name: str) -> None:
                 if (t.MappedSectionNumber, t.ControlSectionNumber) == (mapped, control))
     node.Locked = True
     VolumeManager.Save(volume)
+
+
+class _StatCounter:
+    """Counts stat-like calls (os.stat, os.path.exists/isfile/getmtime) on the .stos files of one group folder."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.folder: str | None = None
+        self.counts: Counter[str] = Counter()
+        self._lock = threading.Lock()
+        for module, name in ((os, 'stat'), (os.path, 'exists'), (os.path, 'isfile'), (os.path, 'getmtime')):
+            monkeypatch.setattr(module, name, self._wrap(getattr(module, name)))
+
+    def _wrap(self, real):
+        def counted(path, *args, **kwargs):
+            if self.folder is not None and isinstance(path, (str, os.PathLike)):
+                full = os.path.normcase(os.fspath(path))
+                if full.endswith('.stos') and os.path.dirname(full) == self.folder:
+                    with self._lock:
+                        self.counts[os.path.basename(full)] += 1
+            return real(path, *args, **kwargs)
+        return counted
+
+    def start(self, volume_dir: str, group: str) -> None:
+        self.folder = os.path.normcase(os.path.join(volume_dir, 'TEM', group))
+        self.counts.clear()
+
+    def per_input(self, volume_dir: str, group: str, names: tuple[str, ...]) -> dict[str, int]:
+        return {name: self.counts[os.path.basename(os.path.normcase(_stos(volume_dir, group, name)))]
+                for name in names}
+
+
+@pytest.fixture
+def input_stats(monkeypatch: pytest.MonkeyPatch) -> _StatCounter:
+    return _StatCounter(monkeypatch)
+
+
+def test_linearize_stats_each_input_once_and_catches_edit(volume_dir: str, input_stats: _StatCounter) -> None:
+    """q001015: a rerun stats each input .stos once (edit check and missing-file check share it); edits still count."""
+    build.Execute([volume_dir, '-debug', *LINEARIZE])
+    before = _state(volume_dir, 'SliceToVolumeLinear1')
+
+    input_stats.start(volume_dir, 'SliceToVolume1')
+    build.Execute([volume_dir, '-debug', *LINEARIZE])
+    assert input_stats.per_input(volume_dir, 'SliceToVolume1', ('2-1', '3-1')) == {'2-1': 1, '3-1': 1}
+    assert _state(volume_dir, 'SliceToVolumeLinear1') == before
+
+    _write_stos(_stos(volume_dir, 'SliceToVolume1', '2-1'), shift=50)
+    build.Execute([volume_dir, '-debug', *LINEARIZE])
+    after = _state(volume_dir, 'SliceToVolumeLinear1')
+    assert after['2-1'][0] != before['2-1'][0], 'the hand edit was not caught'
+    assert after['3-1'] == before['3-1']
+
+
+def test_linearize_cleans_missing_input_with_one_stat(volume_dir: str, input_stats: _StatCounter) -> None:
+    build.Execute([volume_dir, '-debug', *LINEARIZE])
+    os.remove(_stos(volume_dir, 'SliceToVolume1', '3-1'))
+
+    input_stats.start(volume_dir, 'SliceToVolume1')
+    build.Execute([volume_dir, '-debug', *LINEARIZE])
+    assert input_stats.per_input(volume_dir, 'SliceToVolume1', ('2-1', '3-1')) == {'2-1': 1, '3-1': 1}
+
+    group = VolumeManager.Load(volume_dir).find("Block/StosGroup[@Name='SliceToVolume1']")
+    remaining = sorted((t.MappedSectionNumber, t.ControlSectionNumber)
+                       for t in group.findall('SectionMappings/Transform'))
+    assert remaining == [(2, 1)], 'the Transform node of the missing input was not cleaned'
+
+
+def test_slice_to_volume_stats_each_input_once_and_catches_edit(volume_dir: str, input_stats: _StatCounter) -> None:
+    build.Execute([volume_dir, '-debug', *SLICE_TO_VOLUME])
+    before = _state(volume_dir, 'SliceToVolume16')
+
+    input_stats.start(volume_dir, 'Grid16')
+    build.Execute([volume_dir, '-debug', *SLICE_TO_VOLUME])
+    assert input_stats.per_input(volume_dir, 'Grid16', ('2-1', '3-2')) == {'2-1': 1, '3-2': 1}
+    assert _state(volume_dir, 'SliceToVolume16') == before
+
+    _write_stos(_stos(volume_dir, 'Grid16', '2-1'), shift=50)
+    build.Execute([volume_dir, '-debug', *SLICE_TO_VOLUME])
+    assert _state(volume_dir, 'SliceToVolume16')['2-1'][0] != before['2-1'][0], 'the hand edit was not caught'
 
 
 def test_linearize_rebuilds_output_of_edited_input_only(volume_dir: str) -> None:

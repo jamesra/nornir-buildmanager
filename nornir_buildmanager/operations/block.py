@@ -7,6 +7,7 @@ import collections
 import concurrent.futures
 import contextlib
 import copy
+import datetime
 import math
 import logging
 import os
@@ -4639,10 +4640,14 @@ def _slice_to_volume_hop_needs_write(
         *,
         is_direct_to_center: bool,
         blend: _LinearBlendParams,
-        use_chain_linear: bool) -> bool:
-    """Return True when this hop will write a ``.stos`` given current files."""
+        use_chain_linear: bool,
+        missing_inputs: typing.Container[str] | None = None) -> bool:
+    """Return True when this hop will write a ``.stos`` given current files.
+
+    ``missing_inputs``: input .stos paths not on disk, from _record_edited_input_transforms; None checks the file.
+    """
     mapped_path = getattr(mapped_to_control, 'FullPath', None)
-    if not mapped_path or not os.path.exists(str(mapped_path)):
+    if not mapped_path or _input_transform_missing(str(mapped_path), missing_inputs):
         return False
     if output_transform is None:
         return True
@@ -4676,8 +4681,12 @@ def _count_slice_to_volume_stos_writes(
         output_group: StosGroupNode,
         *,
         blend: _LinearBlendParams,
-        chain_consistent_linear: bool) -> int:
-    """Count registration-tree hops whose output ``.stos`` is missing or stale."""
+        chain_consistent_linear: bool,
+        missing_inputs: typing.Container[str] | None = None) -> int:
+    """Count registration-tree hops whose output ``.stos`` is missing or stale.
+
+    ``missing_inputs``: input .stos paths not on disk, from _record_edited_input_transforms; None checks each file.
+    """
     use_chain_linear = _use_chain_consistent_linear(chain_consistent_linear, blend)
     total = 0
     getter = getattr(output_group, 'GetSectionMapping', None)
@@ -4733,7 +4742,8 @@ def _count_slice_to_volume_stos_writes(
                         output_transform,
                         is_direct_to_center=is_direct,
                         blend=blend,
-                        use_chain_linear=use_chain_linear):
+                        use_chain_linear=use_chain_linear,
+                        missing_inputs=missing_inputs):
                     total += 1
     return total
 
@@ -4932,7 +4942,8 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
         prettyoutput.LogErr(message)
         raise NornirUserException(message)
 
-    if _record_edited_input_transforms("SliceToVolume", InputStosGroupNode):
+    input_changed, missing_inputs = _record_edited_input_transforms("SliceToVolume", InputStosGroupNode)
+    if input_changed:
         (yield InputStosGroupNode)
 
     (AddedGroupNode, OutputGroupNode) = block_node.GetOrCreateStosGroup(OutputGroupFullname,  # type: ignore[union-attr]
@@ -4961,6 +4972,7 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
         blend=_LinearBlendParams(min_blend, travel_limit, reblend_iterations,
                                  reblend_tolerance, max_blend),
         chain_consistent_linear=chain_consistent_linear,
+        missing_inputs=missing_inputs,
     )
 
     completed_stv = [0]
@@ -4989,7 +5001,8 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
             reblend_tolerance=reblend_tolerance,
             chain_consistent_linear=chain_consistent_linear,
             progress_callback=_stv_progress,
-            errors=hop_errors)
+            errors=hop_errors,
+            missing_inputs=missing_inputs)
 
     if hop_errors:
         shown = "\n  ".join(hop_errors[:20])
@@ -5020,11 +5033,13 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                                           reblend_tolerance: float | None = None,
                                           chain_consistent_linear: bool = True,
                                           progress_callback: typing.Callable[[], None] | None = None,
-                                          errors: list[str] | None = None):
+                                          errors: list[str] | None = None,
+                                          missing_inputs: typing.Container[str] | None = None):
     """Write the slice-to-volume transform of every section under ``rootNode``.
 
     Each hop that cannot be written is logged as an error and appended to ``errors``; the caller raises once the
     other hops are done, so the stage exits non-zero instead of leaving a partly updated volume unnoticed.
+    ``missing_inputs``: input .stos paths not on disk, from _record_edited_input_transforms; None checks each file.
     """
     Logger = logging.getLogger(__name__ + '.SliceToVolumeFromRegistrationTreeNode')
 
@@ -5087,7 +5102,7 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                 continue
 
             # Check the inputs before finding or creating the output node, so a skipped hop adds nothing.
-            if not os.path.exists(MappedToControlTransform.FullPath):
+            if _input_transform_missing(MappedToControlTransform.FullPath, missing_inputs):
                 errorStr = (
                     f" {logStr}: Missing input mapped→control .stos, removing stale node: "
                     f"{MappedToControlTransform.FullPath}")
@@ -5614,15 +5629,17 @@ def _raise_if_stos_group_failures(stage: str, output_group: StosGroupNode, failu
     raise NornirUserException(message)
 
 
-def _clean_input_transform_missing_on_disk(stage: str, input_transform_node: TransformNode) -> bool:
+def _clean_input_transform_missing_on_disk(stage: str, input_transform_node: TransformNode,
+                                           missing_inputs: typing.Container[str] | None = None) -> bool:
     """Clean ``input_transform_node`` from its group when its .stos is not on disk; return True if it is missing.
 
     A Transform node without its file describes nothing, so it is invalid metadata rather than a section the stage
     failed to write. TransformNode.IsValid does not catch it: its on-disk check only runs after another check has
     already failed, and the stage reads the group's transforms without validating them. RC1 SliceToVolume16 held 137
     such nodes, left by skipped SliceToVolume hops (2026-12-01), and every ScaleVolumeTransforms run failed on them.
+    ``missing_inputs`` is the stage's answer from _record_edited_input_transforms; without it the file is checked.
     """
-    if os.path.exists(input_transform_node.FullPath):
+    if not _input_transform_missing(input_transform_node.FullPath, missing_inputs):
         return False
     reason = f"{stage}: input .stos is missing on disk, cleaning its Transform node: {input_transform_node.FullPath}"
     logging.getLogger(__name__ + '.' + stage).warning(reason)
@@ -5631,7 +5648,34 @@ def _clean_input_transform_missing_on_disk(stage: str, input_transform_node: Tra
     return True
 
 
-def _record_edited_input_transforms(stage: str, input_group: StosGroupNode) -> bool:
+def _input_transform_missing(path: str, missing_inputs: typing.Container[str] | None) -> bool:
+    """True when the input .stos at ``path`` is not on disk, from the stage's stat pass when it has one."""
+    if missing_inputs is not None:
+        return path in missing_inputs
+    return not os.path.exists(path)
+
+
+#: Concurrent os.stat calls on a stage's input .stos files (NAS round trips, not CPU).
+_INPUT_STAT_THREADS: int = 16
+
+
+def _stat_input_transforms(paths: list[str]) -> list[os.stat_result | OSError]:
+    """One os.stat per path on a bounded thread pool; the OSError (FileNotFoundError: missing) where it failed."""
+
+    def _stat(path: str) -> os.stat_result | OSError:
+        try:
+            return os.stat(path)
+        except OSError as e:
+            return e
+
+    if not paths:
+        return []
+    with nornir_pools.InstrumentedThreadPoolExecutor(
+            'stos-input-stat', max_workers=min(_INPUT_STAT_THREADS, len(paths))) as pool:
+        return list(pool.map(_stat, paths))
+
+
+def _record_edited_input_transforms(stage: str, input_group: StosGroupNode) -> tuple[bool, frozenset[str]]:
     """Store the current checksum of each input .stos modified since its node was last validated.
 
     Outputs record their input's ``Checksum`` attribute (InputTransformHandler.SetTransform) and are rebuilt when it
@@ -5640,27 +5684,39 @@ def _record_edited_input_transforms(stage: str, input_group: StosGroupNode) -> b
     file looked current: Docs RC, 1.7.35 (2026-12-06), SliceToVolumeLinear1 not rebuilt after a SliceToVolume1 edit.
     A file is read only when its mtime differs from the node's ValidationTime (the mtime seen at the last read), so
     a rerun without edits reads none. Equality rather than FileSystemModifiedSinceLastValidation, whose SMB skew
-    deadband would miss an edit saved within seconds of the last run. Returns True when an attribute changed and
-    ``input_group`` must be saved.
+    deadband would miss an edit saved within seconds of the last run.
+
+    Each input is stat'ed once, on a bounded thread pool, and the stage reuses the answer for its missing-file check
+    (q001015: one NAS round trip per input per stage). Returns whether an attribute changed and
+    ``input_group`` must be saved, and the paths of inputs not on disk, which the stage cleans or skips. A file
+    that cannot be stat'ed for another reason is neither: it is not cleaned on a transient error.
     """
     logger = logging.getLogger(__name__ + '.' + stage)
     changed = False
-    for input_transform_node in iter_stos_group_transforms(input_group):
-        if not os.path.exists(input_transform_node.FullPath):
-            continue  # The stage cleans it (_clean_input_transform_missing_on_disk).
+    missing: set[str] = set()
+    input_transform_nodes = list(iter_stos_group_transforms(input_group))
+    stats = _stat_input_transforms([node.FullPath for node in input_transform_nodes])
+    for input_transform_node, stat in zip(input_transform_nodes, stats):
+        if isinstance(stat, FileNotFoundError):
+            missing.add(input_transform_node.FullPath)
+            continue
+        if isinstance(stat, OSError):
+            logger.warning("%s: cannot stat input .stos %s: %s", stage, input_transform_node.FullPath, stat)
+            continue
+        modified = datetime.datetime.fromtimestamp(stat.st_mtime, datetime.UTC)  # as LastFileSystemModificationTime
         validated = input_transform_node._as_utc_aware(input_transform_node.ValidationTime)
-        if input_transform_node.LastFileSystemModificationTime == validated:
+        if modified == validated:
             continue
         stored = input_transform_node.attrib.get('Checksum')
         input_transform_node.ResetChecksum()
-        input_transform_node.UpdateValidationTime()
+        input_transform_node.ValidationTime = modified
         changed = True
         if stored is not None and stored != input_transform_node.attrib.get('Checksum'):
             message = (f"{stage}: input .stos changed since it was written, outputs built from it will be rebuilt: "
                        f"{input_transform_node.FullPath}")
             logger.info(message)
             prettyoutput.Log(message)
-    return changed
+    return changed, frozenset(missing)
 
 
 def _stos_pair_key(transform_node: TransformNode) -> tuple:
@@ -5905,12 +5961,12 @@ def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str
     # Transforms that could not be written; raised together at the end so the stage exits non-zero (RC1 2026-12-01).
     failures: list[str] = []
 
-    input_cleaned = _record_edited_input_transforms("LinearBlendStosGroup", InputStosGroupNode)
+    input_cleaned, missing_inputs = _record_edited_input_transforms("LinearBlendStosGroup", InputStosGroupNode)
     if _clean_outputs_without_input("LinearBlendStosGroup", InputStosGroupNode, OutputGroupNode):
         (yield OutputGroupNode)
 
     for InputTransformNode in iter_stos_group_transforms(InputStosGroupNode):
-        if _clean_input_transform_missing_on_disk("LinearBlendStosGroup", InputTransformNode):
+        if _clean_input_transform_missing_on_disk("LinearBlendStosGroup", InputTransformNode, missing_inputs):
             input_cleaned = True
             continue
 
