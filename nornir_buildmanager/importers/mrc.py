@@ -172,13 +172,35 @@ def _all_tiles_present(level_dir: str, num_tiles: int, ext: str) -> bool:
     return all(sizes.get(GetFileNameForTileNumber(tile_number=i, ext=ext), 0) > 0 for i in range(num_tiles))
 
 
-def _exported_crop_border(level_dir: str) -> int:
-    """The border cropped from the tiles in *level_dir* according to its completion marker (0 when not recorded)."""
+def _read_export_marker(level_dir: str) -> dict | None:
+    """The completion marker of *level_dir* as written by ``_mark_export_complete``, or None when absent or unreadable."""
     try:
         with open(os.path.join(level_dir, EXPORT_COMPLETE_MARKER), encoding='utf-8') as f:
-            return int(json.load(f).get('crop_border', 0))
-    except (OSError, ValueError, TypeError, AttributeError):
+            marker = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return marker if isinstance(marker, dict) else None
+
+
+def _marker_crop_border(marker: dict | None) -> int:
+    """The crop border a marker records (0 when not recorded)."""
+    try:
+        return int((marker or {}).get('crop_border', 0))
+    except (ValueError, TypeError):
         return 0
+
+
+def _marker_complete(marker: dict | None, num_tiles: int) -> bool:
+    """True when the marker records an export of *num_tiles* tiles."""
+    try:
+        return marker is not None and int(marker.get('num_tiles', -1)) == num_tiles
+    except (ValueError, TypeError):
+        return False
+
+
+def _exported_crop_border(level_dir: str) -> int:
+    """The border cropped from the tiles in *level_dir* according to its completion marker (0 when not recorded)."""
+    return _marker_crop_border(_read_export_marker(level_dir))
 
 
 def crop_tile(img, border: int):
@@ -192,11 +214,46 @@ def crop_tile(img, border: int):
 
 def _export_marked_complete(level_dir: str, num_tiles: int) -> bool:
     """True when *level_dir* holds a completion marker for *num_tiles* tiles."""
-    try:
-        with open(os.path.join(level_dir, EXPORT_COMPLETE_MARKER), encoding='utf-8') as f:
-            return int(json.load(f).get('num_tiles', -1)) == num_tiles
-    except (OSError, ValueError, TypeError, AttributeError):
-        return False
+    return _marker_complete(_read_export_marker(level_dir), num_tiles)
+
+
+def _level1_dir(filter_node: XElementWrapper) -> str:
+    """The level-1 tile folder of a filter, from its path alone (no I/O)."""
+    return os.path.join(filter_node.FullPath, TilePyramidNode.DefaultPath,
+                        nornir_buildmanager.templates.Current.LevelFormat % 1)
+
+
+def _clean_if_crop_border_changed(channel: ChannelNode, filter_name: str, crop_border: int, section_number: int,
+                                  logger: logging.Logger) -> tuple[bool, dict | None]:
+    """Clean the section's *filter_name* tiles and Stage transform when they were exported with another crop border.
+
+    q001075 (James, 2026-12-07: "reexport"): the import then writes them again with *crop_border*. Cleaning through
+    the nodes invalidates everything built on them the normal way. Decided from the export marker that a finished
+    section's re-import reads anyway; a channel without the filter reads nothing. A locked filter keeps its tiles.
+
+    :return: (True if cleaned, the marker read: reused for the section's "already exported" check; None if none)
+    """
+    filter_node = channel.GetFilter(filter_name)
+    if filter_node is None:
+        return False, None
+    marker = _read_export_marker(_level1_dir(filter_node))
+    if marker is None:
+        return False, None
+    exported_border = _marker_crop_border(marker)
+    if exported_border == crop_border:
+        return False, marker
+    if filter_node.Locked:
+        logger.warning("Locked filter keeps tiles exported with a crop border of %d, not %d: %s", exported_border,
+                       crop_border, filter_node.FullPath)
+        return False, marker
+    reason = (f"Section {section_number}: re-exporting the tiles and Stage.mosaic because the crop border changed "
+              f"from {exported_border} to {crop_border}")
+    prettyoutput.Log(reason)
+    filter_node.Clean(reason)
+    stage = channel.GetChildByAttrib('Transform', 'Name', 'Stage')
+    if stage is not None:
+        stage.Clean(reason)
+    return True, None
 
 
 def _mark_export_complete(level_dir: str, num_tiles: int, mrc_fullpath: str, crop_border: int = 0) -> None:
@@ -441,6 +498,13 @@ class MRCImport:
                 staged.append(mrc_fullpath if read_path is None else read_path())
             return staged[0]
 
+        # Before the gains: a gains change cleans the crushed filter alone, which would leave Stage at the old crop.
+        crop_changed, export_marker = _clean_if_crop_border_changed(
+            channelObj, shared.CRUSHED_FILTER_NAME if not NoCrush and mrcfile.bytes_per_pixel > 1 else FilterName,
+            CropBorder, SectionNumber, logger)
+        if crop_changed:
+            (yield channelObj)
+
         gain_first = False
         gains_changed = False
         import_gains: shared.ImportTileGains | None = None
@@ -563,11 +627,12 @@ class MRCImport:
 
         num_tiles = int(mrcfile.num_tiles)  # type: ignore[arg-type]
         tiles_present = _all_tiles_present(LevelObj.FullPath, num_tiles, OutputImageExt)
-        if tiles_present and _export_marked_complete(LevelObj.FullPath, num_tiles):
-            exported_border = _exported_crop_border(LevelObj.FullPath)
-            if exported_border != CropBorder:
-                prettyoutput.LogErr(f"Section {SectionNumber}: tiles were exported with a crop border of "
-                                    f"{exported_border}, not {CropBorder}; they are kept as they are")
+        if tiles_present and export_marker is None:
+            export_marker = _read_export_marker(LevelObj.FullPath)  # the filter was not there before this import
+        if tiles_present and _marker_complete(export_marker, num_tiles):
+            if _marker_crop_border(export_marker) != CropBorder:  # only a locked filter keeps another crop
+                prettyoutput.LogErr(f"Section {SectionNumber}: the locked filter keeps tiles exported with a crop "
+                                    f"border of {_marker_crop_border(export_marker)}, not {CropBorder}")
             prettyoutput.Log(f"Section {SectionNumber}: all {num_tiles} tiles already exported")
             # Display metadata for viewers: computed from the existing tiles only when the filter has none yet.
             if crush_params is not None and shared.UpdateFilterCodeHistogram(
