@@ -44,3 +44,12 @@ class MissingMaskError(NornirUserException):
     Every .stos registration runs with the masks Assemble writes (James, 2026-11-20), so a
     missing or unbuildable mask stops the stage instead of letting the pair run unmasked.
     """
+
+
+class UnreadableLinkedMetadataError(NornirUserException):
+    """A lookup reached a linked container whose VolumeData.xml is missing or cannot be parsed.
+
+    The link stays in its parent so no save drops the container (Docs RC, 2026-12-06); a lookup of that
+    container raises this instead of returning None, so no stage treats it as absent and removes or
+    rebuilds over it. The message names the file and its repair.
+    """

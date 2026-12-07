@@ -6,7 +6,9 @@ import os
 import sys
 from typing import ClassVar
 from xml.etree import ElementTree as ElementTree
+from xml.parsers import expat
 
+from nornir_buildmanager.exceptions import UnreadableLinkedMetadataError
 from nornir_buildmanager.metadata import shadow_write
 from nornir_buildmanager.volumemanager.container_storage import (
     VOLUME_DATA_FILENAME,
@@ -25,12 +27,43 @@ from nornir_shared.files import ensure_directory
 import nornir_pools
 
 
+_JUNK_AFTER_ROOT_CODE: int = expat.errors.codes[expat.errors.XML_ERROR_JUNK_AFTER_DOC_ELEMENT]
+
+
 def _log_removed_link(path: str, e: IOError) -> None:
-    """A link whose VolumeData.xml is missing is dropped and the pipeline rebuilds it, so that case is a warning."""
+    """A link whose folder is gone is dropped and the pipeline rebuilds it, so that case is a warning."""
     if isinstance(e, FileNotFoundError):
-        logging.getLogger(__name__).warning("Removing link to %s: its VolumeData.xml is missing (%s)", path, e)
+        logging.getLogger(__name__).warning("Removing link to %s: the folder no longer exists (%s)", path, e)
     else:
         prettyoutput.LogErr(f"Removing link node after IOError loading linked XML file: {path}\n{e}")
+
+
+def _folder_holds_anything(path: str) -> bool:
+    """True when *path* is a folder with at least one entry (hidden ones such as .desktop_ini aside).
+
+    A linked container whose folder is gone or empty has nothing to lose, and an import writes the parent's link
+    before the new child's VolumeData.xml, so such a link is dropped and rebuilt as before.
+    """
+    try:
+        with os.scandir(path) as entries:
+            return any(not entry.name.startswith('.') for entry in entries)
+    except OSError:
+        return False
+
+
+def _unreadable_link_message(container_path: str, volume_dir: str, e: BaseException) -> str:
+    """Name the unreadable VolumeData.xml under *container_path*, say its link is kept, and give its repair."""
+    xml = os.path.join(container_path, VOLUME_DATA_FILENAME)
+    if isinstance(e, ElementTree.ParseError) and e.code == _JUNK_AFTER_ROOT_CODE:
+        repair = f"run 'nornir-build RepairXML {volume_dir}'"
+    elif isinstance(e, ElementTree.ParseError):
+        repair = f"restore it from {VOLUME_DATA_FILENAME}.backup.xml in the same folder, or fix it by hand"
+    elif isinstance(e, FileNotFoundError):
+        repair = f"restore it, e.g. from {VOLUME_DATA_FILENAME}.backup.xml in the same folder"
+    else:
+        repair = "check the share and its permissions"
+    return (f"Cannot read {xml} ({e}). Its link is kept and the container is skipped; anything that needs it "
+            f"stops until it is repaired: {repair}.")
 
 
 def _link_key(child: ElementTree.Element) -> tuple[str, str] | None:
@@ -60,6 +93,51 @@ class XContainerElementWrapper(XResourceElementWrapper):
 
     # Links this process removed (cleaned, replaced or deleted): merging another process's links never restores them.
     _removed_link_keys: frozenset[tuple[str, str]] = frozenset()
+
+    # Links whose container exists but whose VolumeData.xml could not be read, with the error message. The stub
+    # stays a child (so saves keep it), is not loaded again, and a lookup that reaches it raises.
+    _unreadable_links: dict[tuple[str, str], str] | None = None
+
+    def _volume_dir(self) -> str:
+        """FullPath of the root of the tree this container is in (the volume, when loaded from one)."""
+        root = self
+        while root.Parent is not None:
+            root = root.Parent
+        return root.FullPath
+
+    def _is_unreadable_link(self, link_node: ElementTree.Element) -> bool:
+        """True when *link_node* is a stub this container already failed to load and kept."""
+        return bool(self._unreadable_links) and _link_key(link_node) in self._unreadable_links  # type: ignore[operator]
+
+    def _handle_link_load_error(self, link_node: ElementTree.Element, container_path: str, e: Exception) -> None:
+        """Deal with a linked container whose VolumeData.xml could not be loaded.
+
+        A folder that no longer exists, or is empty, is dropped as before: there is nothing on disk to lose and the
+        pipeline rebuilds it. When the file is damaged, or missing from a folder that holds anything, the data may
+        not be lost: the link is
+        kept (Docs RC, 2026-12-06: dropping it lost a section on the next save of the block), an ERROR names the
+        file and its repair, and :meth:`RaiseIfUnreadableLinks` stops lookups that reach it.
+        """
+        if not isinstance(e, ElementTree.ParseError) and not _folder_holds_anything(container_path):
+            self.remove(link_node)
+            _log_removed_link(container_path, e)  # type: ignore[arg-type]
+            return
+
+        key = _link_key(link_node)
+        if key is None:
+            return
+        message = _unreadable_link_message(container_path, self._volume_dir(), e)
+        self._unreadable_links = {**(self._unreadable_links or {}), key: message}
+        prettyoutput.LogErr(message)
+
+    def RaiseIfUnreadableLinks(self, link_nodes: list[ElementTree.Element]) -> None:
+        """Raise UnreadableLinkedMetadataError when any of *link_nodes* is a kept, unreadable stub of ours."""
+        if not self._unreadable_links:
+            return
+        for link in link_nodes:
+            key = _link_key(link)
+            if key in self._unreadable_links and any(child is link for child in self):
+                raise UnreadableLinkedMetadataError(self._unreadable_links[key])
 
     @property
     def SaveAsLinkedElement(self) -> bool:
@@ -166,8 +244,8 @@ class XContainerElementWrapper(XResourceElementWrapper):
                 # Check to be sure that this is a new node
                 try:
                     existingChild = self.find(f"*[@Path='{path.name}']")
-                except DuplicateElementError as e:
-                    continue
+                except (DuplicateElementError, UnreadableLinkedMetadataError):
+                    continue  # Linked already; an unreadable one keeps its link and is reported when loaded
 
                 if existingChild is not None:
                     continue
@@ -226,18 +304,15 @@ class XContainerElementWrapper(XResourceElementWrapper):
         if fullpath is None:
             fullpath = self.FullPath
 
+        if self._is_unreadable_link(link_node):
+            return None
+
         SubContainerPath = os.path.join(fullpath, link_node.attrib["Path"])
 
         try:
             loaded_element = self._load_wrap_setparent_link_element(SubContainerPath)
-        except IOError as e:
-            self.remove(link_node)
-            _log_removed_link(SubContainerPath, e)
-            return None
-        except ElementTree.ParseError as e:
-            # logger = logging.getLogger(__name__ + '.' + '_load_link_element')
-            prettyoutput.LogErr("Parse error loading linked XML file: {0}\n{1}".format(fullpath, str(e)))
-            self.remove(link_node)
+        except (OSError, ElementTree.ParseError) as e:
+            self._handle_link_load_error(link_node, SubContainerPath, e)
             return None
         except Exception as e:
             # logger = logging.getLogger(__name__ + '.' + '_load_link_element')
@@ -256,6 +331,9 @@ class XContainerElementWrapper(XResourceElementWrapper):
 
     def _replace_links(self, link_nodes: list[ElementTree.Element], fullpath: str | None = None):
         """Load the linked nodes.  Remove link node and replace with loaded node.  Checks that the loaded node is valid"""
+
+        # Stubs already found unreadable stay as they are and are not read again.
+        link_nodes = [link for link in link_nodes if not self._is_unreadable_link(link)]
 
         # Ensure we are actually working on a list
         if len(link_nodes) == 0:
@@ -291,14 +369,8 @@ class XContainerElementWrapper(XResourceElementWrapper):
                 try:
                     link_node = task.link_node  # type: ignore[attr-defined]
                     (wrapped, wrapped_loaded_element) = task.result()
-                except IOError as e:
-                    self.remove(link_node)
-                    _log_removed_link(task_fullpath, e)
-                    continue
-                except ElementTree.ParseError as e:
-                    # logger = logging.getLogger(__name__ + '.' + '_load_link_element')
-                    prettyoutput.LogErr("Parse error loading linked XML file: {0}\n{1}".format(task_fullpath, str(e)))
-                    self.remove(link_node)
+                except (OSError, ElementTree.ParseError) as e:
+                    self._handle_link_load_error(link_node, task_fullpath, e)
                     continue
                 except Exception as e:
                     # logger = logging.getLogger(__name__ + '.' + '_load_link_element')

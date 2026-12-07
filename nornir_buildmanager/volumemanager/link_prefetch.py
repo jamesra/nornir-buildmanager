@@ -42,8 +42,8 @@ def preload_links(requests: Iterable[tuple[XContainerElementWrapper, str]],
     """Load every ``*_Link`` stub matched by each ``(parent, link_xpath)`` request, in parallel.
 
     *link_xpath* names the stub, e.g. ``"Section_Link[@Number='12']"``. Returns the
-    loaded containers that remain in the tree (cleaned or unreadable ones are dropped,
-    as on the single-link path).
+    loaded containers that remain in the tree. As on the single-link path, cleaned ones and
+    links to folders that are gone or empty are dropped; unreadable ones keep their stub and are not returned.
     """
     jobs: list[tuple[XContainerElementWrapper, ElementTree.Element, str]] = []
     seen: set[int] = set()
@@ -51,7 +51,7 @@ def preload_links(requests: Iterable[tuple[XContainerElementWrapper, str]],
         if not isinstance(parent, XContainerElementWrapper):
             continue
         for link in _matching_links(parent, link_xpath):
-            if id(link) in seen:
+            if id(link) in seen or parent._is_unreadable_link(link):
                 continue
             seen.add(id(link))
             jobs.append((parent, link, os.path.join(parent.FullPath, link.attrib['Path'])))
@@ -69,8 +69,8 @@ def preload_links(requests: Iterable[tuple[XContainerElementWrapper, str]],
             try:
                 wrapped, element = future.result()
             except (OSError, ElementTree.ParseError) as e:
-                parent.remove(link)
-                prettyoutput.LogErr(f"Removing link node after error loading linked XML file: {path}\n{e}")
+                # As _replace_links: a gone or empty folder drops its link; an unreadable file keeps it and logs the repair.
+                parent._handle_link_load_error(link, path, e)
                 continue
             except Exception as e:
                 # As _replace_links: an unexpected error must not leave a stub the caller thinks loaded.

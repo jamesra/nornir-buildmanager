@@ -866,6 +866,9 @@ class XElementWrapper(ElementTree.Element):
         (UnlinkedElementsXPath, LinkedElementsXPath, RemainingXPath, UsedWildcard) = self.__ElementLinkNameFromXPath(
             path)
 
+        # Link stubs the path matched: when nothing is found, one that could not be read raises below.
+        matched_links: list = []
+
         if isinstance(self,
                       nornir_buildmanager.volumemanager.XContainerElementWrapper):  # Only containers have linked elements
             LinkMatches = super(XElementWrapper, self).findall(LinkedElementsXPath)
@@ -874,6 +877,7 @@ class XElementWrapper(ElementTree.Element):
 
             if UsedWildcard:
                 LinkMatches = list(filter(lambda e: e.tag.endswith('_Link'), LinkMatches))
+            matched_links = list(LinkMatches)
 
             num_matches = len(LinkMatches)
             if num_matches > 0:
@@ -912,6 +916,11 @@ class XElementWrapper(ElementTree.Element):
                     return foundChild
             else:
                 return match
+
+        if matched_links:
+            # Not found, but the path matched a container whose VolumeData.xml cannot be read: absent is the wrong
+            # answer (a caller would create a new one over it or remove what names it), so stop loudly.
+            self.RaiseIfUnreadableLinks(matched_links)  # type: ignore[attr-defined]
 
         return None
 

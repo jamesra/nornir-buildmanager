@@ -1,9 +1,11 @@
 """Checks that a volume's container metadata can be read before a stage that cleans what it cannot find.
 
-Loading a ``*_Link`` whose VolumeData.xml is missing or unparseable drops the link from its parent in memory
-(``XContainerElementWrapper._replace_link``). Cleanup then saw the section's filters as missing and removed every
-stos transform naming that section from every StosGroup, and saved the parent without the section's link (Docs
-RC, prod-1.7.34 tutorial volume, 2026-12-06). The registrations themselves were intact.
+Loading a ``*_Link`` whose VolumeData.xml was missing or unparseable used to drop the link from its parent in
+memory. Cleanup then saw the section's filters as missing and removed every stos transform naming that section
+from every StosGroup, and saved the parent without the section's link (Docs RC, prod-1.7.34 tutorial volume,
+2026-12-06). The registrations themselves were intact. Loading now keeps such links and lookups that reach them
+raise (``XContainerElementWrapper._handle_link_load_error``); Cleanup still checks first so it stops before any
+change and lists every unreadable file at once.
 """
 from __future__ import annotations
 
