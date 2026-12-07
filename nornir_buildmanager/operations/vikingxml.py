@@ -230,6 +230,7 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
     missing_stos = ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName, StosGroupName)
 
     KeepExistingDefaultStosGroup(OutputXMLFilename, OutputVolumeNode)
+    WarnDroppedStosGroups(OutputXMLFilename, OutputVolumeNode)
 
     ETree.indent(OutputVolumeNode, space='  ')
     OutputXML = ETree.tostring(OutputVolumeNode, encoding='unicode')
@@ -326,6 +327,28 @@ def KeepExistingDefaultStosGroup(existing_xml_path: str, OutputVolumeNode: ETree
                 f"\"{group_name}\" (exported StosGroups: {exported}); dropped {attr_name}, so Viking opens with "
                 "the first StosGroup listed")
         return
+
+
+def WarnDroppedStosGroups(existing_xml_path: str, OutputVolumeNode: ETree.Element) -> None:
+    """Log one warning naming the StosGroups an earlier export had that this one leaves out.
+
+    The command line's -StosGroup list defines the export, so leaving a group out drops it; that was silent
+    (Docs RC, 2026-12-06).
+    """
+    if not os.path.exists(existing_xml_path):
+        return
+    try:
+        existing_root = ETree.parse(existing_xml_path).getroot()
+    except (ETree.ParseError, OSError):
+        return  # KeepExistingNames already reported it
+
+    exported = {group.attrib.get('Name') for group in OutputVolumeNode.findall('StosGroup')}
+    dropped = [name for name in (group.attrib.get('Name') for group in existing_root.findall('StosGroup'))
+               if name and name not in exported]
+    if dropped:
+        logging.getLogger(__name__).warning(
+            f"{existing_xml_path} had StosGroup(s) {', '.join(dropped)}, which this export leaves out (only the "
+            f"-StosGroup names given are exported: {', '.join(sorted(n for n in exported if n)) or 'none'})")
 
 
 def SetVolumePath(volume_xml_path: str, url: str) -> None:

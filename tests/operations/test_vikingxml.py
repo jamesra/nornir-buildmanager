@@ -566,6 +566,27 @@ def test_a_rebuild_keeps_a_hand_added_default_stos_group() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def test_a_rebuild_that_leaves_out_a_stos_group_warns_once(caplog: pytest.LogCaptureFixture) -> None:
+    """Leaving a group off the command line drops it from the file (intended), with one warning naming it."""
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        _export_groups(temp_dir, ['GroupA', 'GroupB', 'GroupC'])
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            root = _export_groups(temp_dir, ['GroupB'])
+        assert [g.attrib['Name'] for g in root.findall('StosGroup')] == ['GroupB']
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        assert 'GroupA, GroupC' in warnings[0]
+
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            _export_groups(temp_dir, ['GroupB'])
+        assert not [r for r in caplog.records if r.levelno == logging.WARNING], 'nothing dropped, nothing to say'
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 def test_a_kept_default_stos_group_is_listed_first() -> None:
     """Viking before 1.2.157 opens the first StosGroup listed, so the kept default moves first; the others keep
     their order, and the StosGroups still follow the Sections."""
