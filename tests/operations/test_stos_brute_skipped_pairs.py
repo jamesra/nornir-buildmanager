@@ -8,10 +8,9 @@ from __future__ import annotations
 import logging
 from unittest import mock
 
-import pytest
-
 import nornir_buildmanager.operations.block as block_mod
 import nornir_imageregistration.settings
+import pytest
 from nornir_buildmanager.exceptions import NornirUserException
 
 _LOG_POLAR = nornir_imageregistration.settings.SliceToSliceMethod.LogPolar

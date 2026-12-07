@@ -12,9 +12,12 @@ import os
 from typing import cast
 
 import pytest
-
 from nornir_buildmanager import build
-from nornir_buildmanager.volumemanager import BlockNode, VolumeManager, XContainerElementWrapper
+from nornir_buildmanager.volumemanager import (
+    BlockNode,
+    VolumeManager,
+    XContainerElementWrapper,
+)
 
 _spec = importlib.util.spec_from_file_location(
     '_copy_stos_group_fixture', os.path.join(os.path.dirname(__file__), 'test_copy_stos_group.py'))

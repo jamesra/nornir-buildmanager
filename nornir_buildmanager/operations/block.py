@@ -830,11 +830,67 @@ def _brute_pair_name(control_filter: FilterNode, mapped_filter: FilterNode) -> s
             f"({mapped_filter.Name} -> {control_filter.Name})")
 
 
-def _skip_brute_pair(logger: logging.Logger, pair_name: str, reason: str) -> None:
-    """Log an ERROR for a StosBrute pair that cannot be registered; returns None for the caller to return."""
+def _log_skipped_brute_pair(logger: logging.Logger, pair_name: str, reason: str) -> None:
+    """Log an ERROR for a StosBrute pair that cannot be registered."""
     logger.error("StosBrute skips %s: %s", pair_name, reason)
     prettyoutput.LogErr(f"StosBrute skips {pair_name}: {reason}")
-    return None
+
+
+#: Pixels a registration image may differ, per axis, from the size scaled from its section's assembled image:
+#: shrinking rounds at each pyramid level and Assemble rounds each level's bounds.
+REGISTRATION_IMAGE_SIZE_TOLERANCE_PX: int = 3
+
+
+def _assembled_reference_image(filter_node: FilterNode, exclude_path: str) -> tuple[ImageNode, float] | None:
+    """The finest image Assemble wrote (it records its mosaic InputTransform) in ``filter_node`` or its mask filter.
+
+    Derived filters such as Blob record no InputTransform, but their mask filter was assembled with the same bounds.
+    ``exclude_path`` (the image being checked) is never its own reference. Returns (image, its downsample) or None.
+    """
+    candidates: list[FilterNode] = [filter_node]
+    mask_filter = filter_node.GetMaskFilter()
+    if mask_filter is not None:
+        candidates.append(mask_filter)
+    best: tuple[ImageNode, float] | None = None
+    for candidate in candidates:
+        if not candidate.HasImageset:
+            continue
+        for image in candidate.Imageset.Images:
+            if 'InputTransform' not in image.attrib or image.FullPath == exclude_path:
+                continue
+            level = image.FindParent('Level')
+            if level is None or not os.path.exists(image.FullPath):
+                continue
+            downsample = float(level.Downsample)
+            if best is None or downsample < best[1]:
+                best = (image, downsample)
+    return best
+
+
+def registration_image_size_error(image_node: ImageNode, downsample: float) -> str | None:
+    """Why ``image_node`` does not have the size its downsample implies, or None when it does or nothing says.
+
+    The expected size is the section's assembled image (:func:`_assembled_reference_image`) scaled to
+    ``downsample``; both sizes are read from the files' headers.
+    """
+    filter_node = image_node.FindParent('Filter')
+    if filter_node is None:
+        return None
+    reference = _assembled_reference_image(filter_node, image_node.FullPath)  # type: ignore[arg-type]
+    if reference is None:
+        return None
+    reference_image, reference_downsample = reference
+    reference_height, reference_width = (int(v) for v in nornir_imageregistration.GetImageSize(reference_image.FullPath))
+    height, width = (int(v) for v in nornir_imageregistration.GetImageSize(image_node.FullPath))
+    scale = reference_downsample / float(downsample)
+    expected_height, expected_width = round(reference_height * scale), round(reference_width * scale)
+    if (abs(height - expected_height) <= REGISTRATION_IMAGE_SIZE_TOLERANCE_PX
+            and abs(width - expected_width) <= REGISTRATION_IMAGE_SIZE_TOLERANCE_PX):
+        return None
+    return (f"{image_node.FullPath} is {width}x{height} pixels, but downsample {float(downsample):g} of the assembled "
+            f"image {reference_image.FullPath} ({reference_width}x{reference_height} at downsample "
+            f"{reference_downsample:g}) is {expected_width}x{expected_height}: the image was rescaled or replaced "
+            f"outside the pipeline")
 
 
 def prepare_filter_to_filter_brute_registration(
@@ -916,11 +972,23 @@ def prepare_filter_to_filter_brute_registration(
     except MissingMaskError:
         raise
     except NornirUserException as e:
-        return _skip_brute_pair(logger, pair_name, str(e))
+        _log_skipped_brute_pair(logger, pair_name, str(e))
+        return None
     if ControlImageNode is None or MappedImageNode is None:
         side = 'control' if ControlImageNode is None else 'mapped'
-        return _skip_brute_pair(logger, pair_name, f"the {side} image at downsample {stos_group.Downsample} is "
+        _log_skipped_brute_pair(logger, pair_name, f"the {side} image at downsample {stos_group.Downsample} is "
                                                    f"missing and could not be made (see the error above)")
+        return None
+
+    # A Blob image rescaled to half size registered with weight 1.88 and only the ambiguous-pose warning
+    # (Docs RC, 2026-12-06).
+    for image_node in (ControlImageNode, MappedImageNode, ControlMaskImageNode, MappedMaskImageNode):
+        if image_node is None:  # an Element with no children is falsy, so test for None
+            continue
+        size_error = registration_image_size_error(image_node, stos_group.Downsample)  # type: ignore[arg-type]
+        if size_error is not None:
+            _log_skipped_brute_pair(logger, pair_name, size_error)
+            return None
 
     if stosNode is None:
         stosNode = stos_group.CreateStosTransformNode(control_filter, mapped_filter, output_type, output_path)
