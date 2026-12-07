@@ -29,7 +29,9 @@ from nornir_buildmanager.volumemanager import (
 def _write_notes(folder: str, text: str, filename: str = 'notes.txt') -> str:
     os.makedirs(folder, exist_ok=True)
     notes_path = os.path.join(folder, filename)
-    with open(notes_path, 'w', encoding='utf-8') as handle:
+    # newline='': the file holds exactly *text*; text mode on Windows wrote '\n' as '\r\n', which the notes
+    # reader keeps, so a Hypothesis example with '\n' failed only on Windows.
+    with open(notes_path, 'w', encoding='utf-8', newline='') as handle:
         handle.write(text)
     return notes_path
 

@@ -196,14 +196,19 @@ class TestNoContrastOnCrushedFilters:
             pass
 
         class _Histogram:
+            # A histogram built from an input transform: SetContrastRange skips ones without (e7361ac).
+            attrib = {'InputTransformType': 'mosaic'}
+
             def FindParent(self, tag):
                 return crushed if tag == 'Filter' else None
 
             def GetOrCreateAutoLevelHint(self):
                 raise _Reached()
 
+        # SetContrastRange is a generator since 36d3e4a; the crushed refusal is the separate RefuseCrushedContrast
+        # stage, so SetContrastRange itself still reaches the hint.
         with pytest.raises(_Reached):
-            setters.SetContrastRange(_Histogram(), 1.0, 2.0, 1.0)
+            next(setters.SetContrastRange(_Histogram(), 1.0, 2.0, 1.0))
 
 
 class TestCrushSpanWherePruneReadsIt:
