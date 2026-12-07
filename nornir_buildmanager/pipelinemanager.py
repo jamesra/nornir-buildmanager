@@ -893,6 +893,20 @@ class PipelineManager:
         return (f"Select matched nothing; skipping the rest of this step. Pipeline {pipeline_name}, step {step}, "
                 f"Select {variable} XPath {error.xpath}, searched {searched}")
 
+    @staticmethod
+    def _existing_names_hint(root, xpath: str) -> str:
+        """For an XPath of the form ``Tag[@Name='x']``, return ". Existing Tag: a, b" listing the names under *root*.
+
+        A mistyped group or map name then shows what the user could have meant (Docs RC, 2026-12-06).
+        Returns "" for any other XPath.
+        """
+        match = re.fullmatch(r"(\w+)\[@Name='[^']*'\]", xpath)
+        if match is None or root is None:
+            return ""
+        tag = match.group(1)
+        names = sorted(str(child.attrib.get('Name')) for child in root.findall(tag))
+        return f". Existing {tag}: {', '.join(names) if names else 'none'}"
+
     def ProcessSelectNode(self, ArgSet, VolumeElem: XElementWrapper, PipelineNode):
 
         xpath = PipelineManager.__extractXPathFromNode(PipelineNode, ArgSet)
@@ -909,7 +923,8 @@ class PipelineManager:
                 if PipelineNode.attrib.get('Required', 'False').lower() in ('true', '1', 'y', 'yes'):
                     raise PipelineError(VolumeElem=RootForSearch, PipelineNode=PipelineNode,
                                         message=f"Required Select matched nothing: XPath {xpath} under "
-                                                f"{getattr(RootForSearch, 'FullPath', RootForSearch)}")
+                                                f"{getattr(RootForSearch, 'FullPath', RootForSearch)}"
+                                                f"{PipelineManager._existing_names_hint(RootForSearch, xpath)}")
                 raise PipelineSelectFailed(PipelineNode=PipelineNode, VolumeElem=RootForSearch, xpath=xpath)
 
             # Containers will be tested at load time.  The load linked element code checks containers

@@ -521,8 +521,9 @@ class StosGroupTest(EmptyVolumeTestBase):
 
         self.RunRemoveStosGroup("TestStosGroup", 1)
         self.AssertNoStosGroup("TestStosGroup", 1)
-        self.RunListStosGroupContents("TestStosGroup",
-                                      1)  # Just ensure we don't crash during the list call, we don't check output
+        # Listing a group that does not exist fails and names it (Docs RC, 2026-12-06)
+        with self.assertRaisesRegex(nornir_buildmanager.exceptions.NornirUserException, 'TestStosGroup1'):
+            self.RunListStosGroupContents("TestStosGroup", 1)
 
 
 class StosMapTest(EmptyVolumeTestBase):

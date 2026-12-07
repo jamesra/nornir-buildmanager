@@ -70,10 +70,7 @@ def ListStosGroups(BlockNode, **kwargs):
 def ListGroupSectionMappings(BlockNode, GroupName, Downsample, **kwargs):
     print("Slice-to-Slice Transform Groups")
     print("")
-    StosGroup = BlockNode.GetStosGroup(GroupName, Downsample)
-    if StosGroup is None:
-        print("No stos group found with name {0}".format(GroupName))
-        return
+    StosGroup = _require_stos_group(BlockNode, GroupName, Downsample)
 
     print("{0:s}{1:s}{2:s}".format('Mapped'.ljust(30), 'Control'.ljust(30), 'Type'.ljust(10)))
     print("{0:s}{1:s}{2:s}{3:s}{4:s}{5:s}".format('Section'.ljust(10), 'Channel'.ljust(10), 'Filter'.ljust(10),
@@ -156,10 +153,7 @@ def ImportStos(InputStosFullpath, BlockNode, GroupName,
     is maintained, and the mapped points are transformed to match the control space.
     '''
 
-    StosGroup = BlockNode.GetStosGroup(GroupName, ControlDownsample)
-    if StosGroup is None:
-        print("No stos group found with name {0}".format(GroupName))
-        return
+    StosGroup = _require_stos_group(BlockNode, GroupName, ControlDownsample)
 
     # Copy the original stos file to a subdirectory under the StosGroup
     OriginalsFullPath = os.path.join(StosGroup.FullPath, 'Originals')

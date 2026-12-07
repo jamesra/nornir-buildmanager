@@ -2340,7 +2340,7 @@
         </Arguments>
 
         <Iterate VariableName="BlockNode" XPath="Block">
-            <Select VariableName="StosGroupNode" Root="BlockNode"
+            <Select Required="True" VariableName="StosGroupNode" Root="BlockNode"
                     XPath="StosGroup[@Name='#ScaleGroupName#ScaleInputDownsample']"/>
             <PythonCall Function="block.ScaleStosGroup"
                         InputStosGroupNode="#StosGroupNode" OutputDownsample="#ScaleOutputDownsample"
@@ -2384,7 +2384,7 @@
         </Arguments>
 
         <Iterate VariableName="BlockNode" XPath="Block">
-            <Select VariableName="StosGroupNode" Root="BlockNode"
+            <Select Required="True" VariableName="StosGroupNode" Root="BlockNode"
                     XPath="StosGroup[@Name='#InputGroupName#InputDownsample']"/>
             <PythonCall Function="block.LinearBlendStosGroup"
                         InputStosGroupNode="#StosGroupNode"
@@ -2541,7 +2541,7 @@
 
         <Iterate VariableName="BlockNode" XPath="Block">
             <Select VariableName="StosMapNode" XPath="StosMap[@Name='#InputMapName']"/>
-            <Select VariableName="StosGroupNode" Root="BlockNode"
+            <Select Required="True" VariableName="StosGroupNode" Root="BlockNode"
                     XPath="StosGroup[@Name='#InputStosGroup#StosDownsample']"/>
 
             <PythonCall Function="block.BuildMosaicToVolumeTransforms"
