@@ -100,7 +100,6 @@ def linear_blend_stos_file(input_path: str,
                            output_path: str,
                            min_blend: float | None,
                            travel_limit: float | None,
-                           ignore_rotation: bool,
                            reblend_iterations: int,
                            reblend_tolerance: float | None,
                            max_blend: float | None = None) -> LinearBlendResult:
@@ -119,14 +118,12 @@ def linear_blend_stos_file(input_path: str,
         inv_corr_before = nornir_imageregistration.transforms.utils.estimate_inverse_map_y_correlation(
             transform_obj)
         rigid_fit = nornir_imageregistration.transforms.converters.ConvertControlPointsToRigidTransformForBlend(
-            transform_obj,
-            ignore_rotation=ignore_rotation)
+            transform_obj)
         flip_ud = bool(getattr(rigid_fit, 'flip_ud', False))
 
     blend_kwargs: dict[str, Any] = {
         'min_blend': min_blend,
         'travel_limit': travel_limit,
-        'ignore_rotation': ignore_rotation,
         'reblend_iterations': reblend_iterations,
     }
     if reblend_tolerance is not None:

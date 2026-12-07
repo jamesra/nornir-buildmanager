@@ -3899,11 +3899,9 @@ def _use_chain_consistent_linear(chain_consistent_linear: bool,
 def _rigid_chain_for_slice_to_volume_hop(mapped_to_control_stos_path: str,
                                          control_section: int,
                                          center_section: int,
-                                         section_to_rigid_map: dict,
-                                         ignore_rotation: bool) -> tuple[ITransform | None, ITransform]:
+                                         section_to_rigid_map: dict) -> tuple[ITransform | None, ITransform]:
     """Estimate rigid A→center and optional rigid B→C for chain-consistent linear blending."""
-    rigid_ab = stosfile.RigidTransformFromStosPath(mapped_to_control_stos_path,
-                                                   ignore_rotation=ignore_rotation)
+    rigid_ab = stosfile.RigidTransformFromStosPath(mapped_to_control_stos_path)
     if control_section == center_section:
         return None, rigid_ab
 
@@ -4282,7 +4280,6 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
                                  min_blend: float | None = None,
                                  travel_limit: float | None = None,
                                  max_blend: float | None = None,
-                                 ignore_rotation: bool = False,
                                  reblend_iterations: int | None = None,
                                  reblend_tolerance: float | None = None,
                                  chain_consistent_linear: bool = True,
@@ -4389,7 +4386,6 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
             min_blend=min_blend,
             max_blend=max_blend,
             travel_limit=travel_limit,
-            ignore_rotation=ignore_rotation,
             reblend_iterations=reblend_iterations,
             reblend_tolerance=reblend_tolerance,
             chain_consistent_linear=chain_consistent_linear,
@@ -4418,7 +4414,6 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                                           min_blend: float | None = None,
                                           max_blend: float | None = None,
                                           travel_limit: float | None = None,
-                                          ignore_rotation: bool = False,
                                           reblend_iterations: int | None = None,
                                           reblend_tolerance: float | None = None,
                                           chain_consistent_linear: bool = True,
@@ -4614,8 +4609,7 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                                     MappedToControlTransform.FullPath,
                                     IntermediateControlSection,
                                     rootNode.SectionNumber,
-                                    SectionToRigidTransformMap,
-                                    ignore_rotation)
+                                    SectionToRigidTransformMap)
                             unblended_stos, final_stos = _compose_slice_to_volume_pair(
                                 MappedToControlTransform.FullPath,
                                 control_to_volume_unblended_path,
@@ -4692,8 +4686,7 @@ def SliceToVolumeFromRegistrationTreeNode(rt: registrationtree.RegistrationTree,
                         MappedToControlTransform.FullPath,
                         IntermediateControlSection,
                         rootNode.SectionNumber,
-                        SectionToRigidTransformMap,
-                        ignore_rotation)
+                        SectionToRigidTransformMap)
                     SectionToRigidTransformMap[newTransformKey] = rigid_ac
                 except (ValueError, FileNotFoundError, OSError) as rigid_err:
                     Logger.warning("Could not update rigid chain cache for %s: %s", logStr, rigid_err)
@@ -5185,7 +5178,6 @@ def ScaleStosGroup(InputStosGroupNode: StosGroupNode, OutputDownsample: int, Out
 def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str,
                          min_blend: float | None = None,
                          travel_limit: float | None = None,
-                         ignore_rotation: bool = False,
                          reblend_iterations: int | None = None,
                          reblend_tolerance: float | None = None,
                          max_blend: float | None = None,
@@ -5295,7 +5287,6 @@ def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str
                     output_stos_node.FullPath,
                     min_blend,
                     travel_limit,
-                    ignore_rotation,
                     reblend_iterations or 1,
                     reblend_tolerance,
                     max_blend,

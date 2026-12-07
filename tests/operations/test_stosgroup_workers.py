@@ -41,7 +41,6 @@ def test_linear_blend_stos_file_writes_output(fixture_stos: Path, tmp_path: Path
         str(output_path),
         min_blend=0.05,
         travel_limit=100.0,
-        ignore_rotation=False,
         reblend_iterations=1,
         reblend_tolerance=0.5,
     )
@@ -186,7 +185,6 @@ def test_linear_blend_stos_file_keeps_control_points(fixture_stos: Path, tmp_pat
         str(output_path),
         min_blend=min_blend,
         travel_limit=None,
-        ignore_rotation=False,
         reblend_iterations=1,
         reblend_tolerance=0.5,
         max_blend=max_blend,

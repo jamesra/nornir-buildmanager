@@ -2349,11 +2349,8 @@
         </Iterate>
     </Pipeline>
 
-    <Pipeline Name="LinearizeVolume">
-        Help="Converts each stos transform in a group to a linear transform with translation, rotation, and scale
-        components.\
-        Mixes the output of the linear transform with the original transform according to the blend factor. This can\
-        help reduce warping over long distances in the volume.">
+    <Pipeline Name="LinearizeVolume"
+              Help="Fits each stos transform in a group with a linear transform (translation, rotation and scale) and moves its control points toward that fit by the blend weights. This can help reduce warping over long distances in the volume.">
         <Arguments>
             <Argument flag="-InputGroup" dest="InputGroupName" type="str"
                       required="True" help="Name of stos group to linearize"/>
@@ -2363,22 +2360,20 @@
                       help="Name of the output stos group"/>
             <Argument flag="-min_blend" type="float" required="False" dest="min_blend"
                       default="0.05"
-                      help="Floor weight toward rigid linear blend (0–1). Uniform when -travel_limit is omitted."/>
+                      help="Floor weight toward the rigid fit (0–1). Each control point's weight rises from this floor toward -max_blend the farther the point is from the rigid prediction (see -travel_limit). -min_blend 1 replaces each transform with its rigid fit."/>
             <Argument flag="-linear_factor" type="float" required="False" dest="linear_blend_factor"
                       help="Deprecated alias for -min_blend."/>
             <Argument flag="-max_blend" type="float" required="False" dest="max_blend"
-                      help="Cap per-point rigid blend weight (0–1). Defaults to min_blend without travel_limit, else 0.9."/>
+                      help="Cap on each control point's weight toward the rigid fit (0–1). Defaults to 0.9."/>
             <Argument flag="-travel_limit" type="float" required="False" dest="travel_limit"
                       default="512"
-                      help="Full-resolution distance scale for smooth per-point blend toward the rigid transform prediction."/>
+                      help="Distance from the rigid prediction, in full-resolution pixels, at which a control point's weight reaches -max_blend; the weight rises smoothly from -min_blend below it."/>
             <Argument flag="-reblend_iterations" type="int" required="False" dest="reblend_iterations"
                       default="8"
-                      help="Iterative linear-blend passes per transform composition. Use 1 for a single pass."/>
+                      help="Maximum linear-blend passes per transform. Use 1 for a single pass."/>
             <Argument flag="-reblend_tolerance" type="float" required="False" dest="reblend_tolerance"
                       default="0.5"
-                      help="Stop re-blending when the maximum control-point movement falls below this distance (pixels at working resolution)."/>
-            <Argument flag="-no_rotation" action="store_true" required="False" dest="ignore_rotation"
-                      help="Added for SEM volumes where it is certain there is no rotation from section to section, defaults to False"/>
+                      help="Stop re-blending when no control point moved this far in the last pass. In pixels of the input group's downsample, unlike -travel_limit: at downsample 16 one pixel is 16 full-resolution pixels."/>
             <Argument flag="-workers" type="int" required="False" dest="workers"
                       help="Parallel worker count for per-transform linear blend. Defaults to CPU count; use 1 for serial."/>
         </Arguments>
@@ -2395,7 +2390,6 @@
                         travel_limit="#travel_limit"
                         reblend_iterations="#reblend_iterations"
                         reblend_tolerance="#reblend_tolerance"
-                        ignore_rotation="#ignore_rotation"
                         workers="#workers"/>
         </Iterate>
     </Pipeline>
@@ -2441,9 +2435,7 @@
                       help="Iterative linear-blend passes per transform composition. Use 1 for a single pass."/>
             <Argument flag="-reblend_tolerance" type="float" required="False" dest="reblend_tolerance"
                       default="0.5"
-                      help="Stop re-blending when the maximum control-point movement falls below this distance (pixels at working resolution)."/>
-            <Argument flag="-no_rotation" action="store_true" required="False" dest="ignore_rotation"
-                      help="Added for SEM volumes where it is certain there is no rotation from section to section, defaults to False"/>
+                      help="Stop re-blending when no control point moved this far in the last pass. In pixels of -Downsample, unlike -travel_limit: at downsample 16 one pixel is 16 full-resolution pixels."/>
             <Argument flag="-mesh_rigid_linear" dest="chain_consistent_linear" action="store_false"
                       default="True"
                       help="Use rigid fit of accumulated B→C mesh for linear blend instead of composed rigid slice-to-slice chain."/>
@@ -2464,7 +2456,6 @@
                                 travel_limit="#travel_limit"
                                 reblend_iterations="#reblend_iterations"
                                 reblend_tolerance="#reblend_tolerance"
-                                ignore_rotation="#ignore_rotation"
                                 chain_consistent_linear="#chain_consistent_linear"
                                 NoLinearBlend="#NoLinearBlend">
                     </PythonCall>
