@@ -89,6 +89,7 @@ def test_folder_in_the_finest_level_fails_naming_it(volume_dir: str) -> None:
 
 
 def test_empty_source_tile_fails_naming_it(volume_dir: str) -> None:
+    """The shrink's read is the only check (no stat first); an empty source is proven corrupt, so it is deleted."""
     pyramid = _pyramid(volume_dir)
     empty = os.path.join(pyramid.FullPath, '001', '001.png')
     open(empty, 'wb').close()
@@ -96,7 +97,8 @@ def test_empty_source_tile_fails_naming_it(volume_dir: str) -> None:
     with pytest.raises(RuntimeError) as excinfo:
         tile_ops.BuildTilePyramids(PyramidNode=pyramid, Levels=[1, 2])
 
-    assert f"{empty}: the source is empty (0 bytes)" in str(excinfo.value)
+    assert f"{empty}: the source is missing, empty or not a valid image; deleted" in str(excinfo.value)
+    assert not os.path.exists(empty)
 
 
 def test_folder_in_place_of_an_output_tile_fails_naming_it(volume_dir: str) -> None:

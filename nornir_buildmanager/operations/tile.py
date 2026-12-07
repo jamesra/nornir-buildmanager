@@ -3375,12 +3375,6 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
     # Ensure each level is unique
     PyramidLevels = sorted(frozenset(PyramidLevels))
 
-    # This is the set of files we have generated during this call for a previous
-    # level.  We do not need to interrogate the disk for the validity and
-    # existence of these files on the assumption we'd have an error earlier if
-    # they failed to generate or write to disk
-    PreviouslyGeneratedOutputFiles = frozenset()
-
     # Tiles this call wrote into the level above: their tiles in this level were built from the old source (or
     # are missing) and are rebuilt, whatever the level's sample check says.
     WrittenToUpLevel: frozenset[str] = frozenset()
@@ -3533,33 +3527,9 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
         DestFileNeedsReplacmentSet = frozenset([d[0] for d in DestNeedsReplacment])
         del DestNeedsReplacment
 
-        # For the destinations needs replacement, check if the input is valid.
-        # Do not check the output of previous iterations in earlier loops since
-        # we can assume they are valid or we'd get an exception earlier
-        SourceFileIsValidTasks = []
-        for filename in DestFileNeedsReplacmentSet - PreviouslyGeneratedOutputFiles:
-            inputFile = os.path.join(InputTileDir, filename)
-
-            t = local_thread_pool.add_task(f'Check if {filename} is valid', os.path.getsize, inputFile)
-            t.filename = filename  # type: ignore[attr-defined]
-            SourceFileIsValidTasks.append(t)
-
-        SourceFileIsValidSet = set(PreviouslyGeneratedOutputFiles)
-        for t in SourceFileIsValidTasks:
-            try:
-                # Check that the input file has a non-zero size
-                if t.wait_return() > 0:
-                    SourceFileIsValidSet.add(t.filename)  # type: ignore[attr-defined]
-                else:
-                    failed_tiles.append(f"{os.path.join(InputTileDir, t.filename)}: the source is empty (0 bytes)")  # type: ignore[attr-defined]
-            except Exception as e:
-                prettyoutput.error(f'Input file getsize excepption {e}')
-                failed_tiles.append(f"{os.path.join(InputTileDir, t.filename)}: the source could not be read: {e}")  # type: ignore[attr-defined]
-
-        # Files we can update
-        FilesToUpdate = DestFileNeedsReplacmentSet.intersection(SourceFileIsValidSet)
-
-        for filename in FilesToUpdate:
+        # The sources are not stat'ed first: the shrink's own read is the one attempt. An empty, corrupt or
+        # unreadable source fails the shrink, which names it below and deletes it only when proven corrupt.
+        for filename in DestFileNeedsReplacmentSet:
             # filename = os.path.basename(f)
 
             outputFile = os.path.join(OutputTileDir, filename)
@@ -3649,6 +3619,8 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                         source_is_valid = True
                         failed_tiles.append(f"{t.inputFile}: kept, could not be read to check it: {e}")
                     if not source_is_valid:
+                        failed_tiles.append(f"{t.inputFile}: the source is missing, empty or not a valid image; "
+                                            "deleted so a rerun can add it again")
                         prettyoutput.LogErr(
                             '\n*** Suspected bad input file to pyramid, deleting the source image.  Rerun scripts to attempt adding the file again.\n')
                         try:
@@ -3668,8 +3640,6 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                 f"BuildTilePyramids: {len(failed_tiles)} tile(s) of level {thisLevePathlStr} under "
                 f"{InputPyramidFullPath} could not be built:\n  " + "\n  ".join(failed_tiles))
 
-        # Save the list of files we know are good as input the next iteration
-        PreviouslyGeneratedOutputFiles = frozenset(DestIsValid)
         WrittenToUpLevel = frozenset(WrittenToThisLevel)
 
         # Only a level whose every tile was written under the rule records its quantization; else it stays stale.
