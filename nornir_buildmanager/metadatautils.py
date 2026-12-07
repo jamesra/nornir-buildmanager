@@ -21,9 +21,11 @@ def GetOrCreateImageNodeHelper(ParentNode, OutputImageName, InputTransformNode=N
             if cleaned:
                 OverlayImageNode = None
 
-            if not InputTransformNode is None:
-                if InputTransformNode.CleanIfInputTransformMismatched(InputTransformNode):
-                    OverlayImageNode = None
+            # Check the image against its input transform. Comparing the transform with itself cleaned the
+            # transform node and deleted its .stos file.
+            if (OverlayImageNode is not None and InputTransformNode is not None
+                    and OverlayImageNode.CleanIfInputTransformMismatched(InputTransformNode)):
+                OverlayImageNode = None
 
     if OverlayImageNode is None:
         OverlayImageNode = nornir_buildmanager.volumemanager.ImageNode.Create(os.path.basename(OutputImageName))
@@ -48,9 +50,11 @@ def GetOrCreateHistogramNodeHelper(ParentNode,
             if cleaned:
                 histogramNode = None
 
-            if InputTransformNode is not None:
-                if InputTransformNode.CleanIfInputTransformMismatched(InputTransformNode):
-                    histogramNode = None
+            # Check the histogram against its input transform. Comparing the transform with itself cleaned the
+            # transform node and deleted its .stos file.
+            if (histogramNode is not None and InputTransformNode is not None
+                    and histogramNode.CleanIfInputTransformMismatched(InputTransformNode)):
+                histogramNode = None
 
     if histogramNode is None:
         histogramNode = nornir_buildmanager.volumemanager.HistogramNode.Create(InputTransformNode, Type=Type)
