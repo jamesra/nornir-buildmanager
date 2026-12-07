@@ -58,6 +58,26 @@ def _require_stos_map(BlockNode: nornir_buildmanager.volumemanager.BlockNode,
     return StosMap
 
 
+def require_existing_center_section(BlockNode: nornir_buildmanager.volumemanager.BlockNode,
+                                    CenterSection: int | None) -> None:
+    """Raise NornirUserException when ``CenterSection`` is not a section of the block; None passes.
+
+    Docs RC (2026-12-07, prod-1.7.35): AlignSections -Center 700 saved 700 as the StosMap center while the
+    registration tree was built toward the nearest section, and the next stage failed with a cycle.
+    """
+    if CenterSection is None:
+        return
+    numbers = sorted(int(s.Number) for s in BlockNode.Sections)
+    if CenterSection in numbers:
+        return
+    below = max((n for n in numbers if n < CenterSection), default=None)
+    above = min((n for n in numbers if n > CenterSection), default=None)
+    raise NornirUserException(
+        f"Center section {CenterSection} does not exist in block {BlockNode.Name}. Nearest sections: "
+        f"{below if below is not None else 'none'} below, {above if above is not None else 'none'} above. "
+        f"Pass -Center with an existing section number.")
+
+
 def format_cycle(cycle: list[int]) -> str:
     """Return a cycle from :meth:`StosMapNode.FindCycle` as "694 <- 695 <- 696 <- 694"."""
     return ' <- '.join(str(section) for section in cycle)
@@ -104,6 +124,7 @@ def RemoveMapping(BlockNode: nornir_buildmanager.volumemanager.BlockNode, StosMa
 def SetCenter(BlockNode: nornir_buildmanager.volumemanager.BlockNode, StosMapName: str, CenterSection: int):
     '''Sets the center section number for a StosMap'''
     StosMap = _require_stos_map(BlockNode, StosMapName)
+    require_existing_center_section(BlockNode, CenterSection)
 
     print("Stosmap Name:   {0:s}".format(StosMap.Name))
     print("Old Center: {0}".format(StosMap.CenterSection))

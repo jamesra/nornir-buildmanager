@@ -28,7 +28,7 @@ import nornir_buildmanager.operations.helpers.mosaicvolume as mosaicvolume
 import nornir_buildmanager.operations.helpers.stosgroupvolume as stosgroupvolume
 import nornir_buildmanager.operations.stosgroup_workers as stosgroup_workers
 from nornir_buildmanager.operations import stos_brute_pairs
-from nornir_buildmanager.operations.stosmap import format_cycle
+from nornir_buildmanager.operations.stosmap import format_cycle, require_existing_center_section
 from nornir_buildmanager.operations.pixel_spacing_overrides import (
     PixelSpacingOverride, PixelSpacingOverrides, load_pixel_spacing_overrides)
 from nornir_buildmanager.operations.stos_scan import (
@@ -399,6 +399,10 @@ def CreateOrUpdateSectionToSectionMapping(Parameters,
             CenterSectionParameter = int(_center)
         except (TypeError, ValueError):
             pass
+
+    # An unknown center was saved as given while the tree was built toward the nearest section, and the next stage
+    # failed with a cycle (Docs RC, 2026-12-07). Refuse it before the map is created or changed.
+    require_existing_center_section(block_node, CenterSectionParameter)
 
     StosMapType = StosMapName + misc.GenNameFromDict(Parameters)
 
