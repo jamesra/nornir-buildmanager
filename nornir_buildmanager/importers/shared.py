@@ -167,7 +167,9 @@ def FileMetaDataStr(data):
 
 def _TryCleanDataWithNotInCurrentImport(input_path: str,
                                         elements: Iterable[XElementWrapper],
-                                        new_section_info: FilenameMetadata | None = None) -> bool:
+                                        new_section_info: FilenameMetadata | None = None,
+                                        dry_run: bool = False) -> bool:
+    """Clean elements whose source file is gone from this section's import folder; with *dry_run*, only report."""
     removed = False
     for elem in elements:
         try:
@@ -183,6 +185,11 @@ def _TryCleanDataWithNotInCurrentImport(input_path: str,
 
         elem_file_path = os.path.join(input_path, elem.Path)
         if not os.path.exists(elem_file_path):
+            if dry_run:
+                prettyoutput.Log(f"Would remove <{elem.tag}> {elem.Path} and its copy {elem.FullPath}: "
+                                 f"source file not found in current import folder {elem_file_path}")
+                removed = True
+                continue
             elem.Clean(
                 f"Removing <{elem.tag}> element created {elem.CreationTime}.  Source file not found in current import folder {elem_file_path}")
             removed = True
@@ -190,15 +197,17 @@ def _TryCleanDataWithNotInCurrentImport(input_path: str,
     return removed
 
 
-def TryCleanNotes(containerObj, input_path: str, logger, new_section_info: FilenameMetadata | None = None) -> bool:
+def TryCleanNotes(containerObj, input_path: str, logger, new_section_info: FilenameMetadata | None = None,
+                  dry_run: bool = False) -> bool:
     """
     Remove notes elements whose files do not exist in the input path
     :param new_section_info: Section information for the section we are importing notes from
-    :return: True if a Note element was removed
+    :param dry_run: Only report what would be removed
+    :return: True if a Note element was (or, with dry_run, would be) removed
     """
 
     notes = containerObj.findall('Notes')
-    return _TryCleanDataWithNotInCurrentImport(input_path, notes, new_section_info)
+    return _TryCleanDataWithNotInCurrentImport(input_path, notes, new_section_info, dry_run=dry_run)
 
 
 def TryCleanIdocCaptureData(containerObj, input_path: str, logger,
@@ -321,12 +330,14 @@ def _read_notes_text_with_encoding(filename: str) -> tuple[str, str]:
 def TryAddNotes(containerObj,
                 InputPath: str,
                 logger: logging.Logger | None = None,
-                new_section_info: FilenameMetadata | None = None) -> bool:
+                new_section_info: FilenameMetadata | None = None,
+                dry_run: bool = False) -> bool:
     """Copy notes ``*.txt`` files from InputPath and add or update ``<Notes>`` metadata.
 
     Recopies a notes file when the destination is missing, older than the source, or differs
     from it in content. Returns True when a file was copied or Notes text/encoding changed.
-    ``new_section_info`` is accepted for importer call-site compatibility.
+    With *dry_run* nothing is written or changed: each change is reported and True is returned
+    if there would be one. ``new_section_info`` is accepted for importer call-site compatibility.
     """
 
     NotesFiles = glob.iglob(os.path.join(InputPath, '*.txt'))
@@ -334,6 +345,10 @@ def TryAddNotes(containerObj,
     for filename in NotesFiles:
         NotesFilename = os.path.basename(filename)
         if NotesFilename in _NOTES_SKIP_FILENAMES:
+            continue
+
+        if dry_run:
+            NotesAdded = _ReportNotesChange(containerObj, filename) or NotesAdded
             continue
 
         try:
@@ -378,6 +393,29 @@ def TryAddNotes(containerObj,
             prettyoutput.Log(etraceback)
 
     return NotesAdded
+
+
+def _ReportNotesChange(containerObj, filename: str) -> bool:
+    """Report what TryAddNotes would change for one notes file, without changing anything; True if it would."""
+    NotesFilename = os.path.basename(filename)
+    CopiedNotesFullPath = os.path.join(containerObj.FullPath, NotesFilename)
+    would_change = False
+    if not _is_same_notes_path(filename, CopiedNotesFullPath) and _notes_content_differs(filename, CopiedNotesFullPath):
+        prettyoutput.Log(f"Would copy {filename} to {CopiedNotesFullPath}")
+        would_change = True
+
+    notesTxt, encoding = _read_notes_text_with_encoding(filename)
+    notesTxt = notesTxt.replace('\0', '')
+    if len(notesTxt) > 0:
+        existing = containerObj.GetChildByAttrib('Notes', 'SourceFilename', NotesFilename)
+        if existing is None:
+            prettyoutput.Log(f"Would add <Notes> from {NotesFilename} to {containerObj.FullPath}")
+            would_change = True
+        elif existing.text != escape(notesTxt) or existing.attrib.get('encoding') != encoding:
+            prettyoutput.Log(f"Would update <Notes> from {NotesFilename} in {containerObj.FullPath}")
+            would_change = True
+
+    return would_change
 
 
 def _folder_has_import_notes(folder_path: str) -> bool:
@@ -488,11 +526,14 @@ def _channels_for_notes(section_obj: SectionNode) -> list[ChannelNode]:
 
 def RecoverNotesFromImportDir(volume_obj: VolumeNode,
                               import_path: str,
-                              logger: logging.Logger | None = None) -> bool:
+                              logger: logging.Logger | None = None,
+                              dry_run: bool = False) -> bool:
     """Copy changed notes from an IDoc-style import tree into matching volume sections.
 
     Creates a TEM Block/Section/Channel when the section is missing. Existing
-    sections receive notes on every channel they already have.
+    sections receive notes on every channel they already have. With *dry_run* no file is
+    copied or removed; what would change is reported (missing sections are created only in
+    memory, so the caller must not save).
     """
     if not os.path.exists(import_path):
         raise ValueError(f"Import Path does not exist: {import_path}")
@@ -506,8 +547,8 @@ def RecoverNotesFromImportDir(volume_obj: VolumeNode,
 
         section_obj = _get_or_create_section_for_notes(volume_obj, meta.number)
         for channel in _channels_for_notes(section_obj):
-            cleaned = TryCleanNotes(channel, source_dir, logger, meta)
-            added = TryAddNotes(channel, source_dir, logger, meta)
+            cleaned = TryCleanNotes(channel, source_dir, logger, meta, dry_run=dry_run)
+            added = TryAddNotes(channel, source_dir, logger, meta, dry_run=dry_run)
             changed = changed or cleaned or added
 
     return changed

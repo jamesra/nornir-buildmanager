@@ -142,7 +142,7 @@ def _AddRecoverNotesParser(root_parser: argparse.ArgumentParser, subparsers):
                                 action='store_true',
                                 required=False,
                                 default=False,
-                                help='Set this flag to save the VolumeData.xml files with the located linked elements included.',
+                                help='Copy the notes files and save VolumeData.xml. Without it RecoverNotes is a dry run: it reports what would change and writes nothing.',
                                 dest='save_restoration')
 
 
@@ -292,13 +292,18 @@ def call_recover_import_meta_data(args):
         prettyoutput.Log(f"Volume not found: {args.volumepath}")
         return
 
+    # Without -save this is a dry run: notes files and VolumeData.xml are written together or not at all
+    # (copying the files without saving the metadata left the two out of step, Docs RC 2026-12-06).
+    dry_run = not args.save_restoration
     import_dir = getattr(args, 'ImportDir', None)
     if import_dir:
-        notesAdded = nornir_buildmanager.importers.shared.RecoverNotesFromImportDir(volumeObj, import_dir, None)  # type: ignore[union-attr]
+        notesAdded = nornir_buildmanager.importers.shared.RecoverNotesFromImportDir(volumeObj, import_dir, None,  # type: ignore[union-attr]
+                                                                                    dry_run=dry_run)
         recurse = True
         scan_path = import_dir
     else:
-        notesAdded = nornir_buildmanager.importers.shared.TryAddNotes(volumeObj, volumeObj.FullPath, None)  # type: ignore[union-attr]
+        notesAdded = nornir_buildmanager.importers.shared.TryAddNotes(volumeObj, volumeObj.FullPath, None,  # type: ignore[union-attr]
+                                                                      dry_run=dry_run)
         recurse = False
         scan_path = volumeObj.FullPath  # type: ignore[union-attr]
 
@@ -306,11 +311,12 @@ def call_recover_import_meta_data(args):
         prettyoutput.Log(f"No notes recovered from {scan_path}.")
         return
 
-    if args.save_restoration:
-        volumeObj.Save(recurse=recurse)  # type: ignore[union-attr]
-        prettyoutput.Log("Recovered notes file saved.")
-    else:
-        prettyoutput.Log("Save flag not set, recovered notes, but not saved.")
+    if dry_run:
+        prettyoutput.Log("Dry run, nothing was written: run again with -save to copy the notes and save the metadata.")
+        return
+
+    volumeObj.Save(recurse=recurse)  # type: ignore[union-attr]
+    prettyoutput.Log("Recovered notes file saved.")
 
 
 def call_pipeline(args):

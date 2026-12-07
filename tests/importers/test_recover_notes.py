@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import io
+import logging
 import os
 import shutil
 import tempfile
 import time
 import unittest
+import unittest.mock
 from typing import cast
 from argparse import Namespace
 from xml.sax.saxutils import escape
@@ -179,6 +182,79 @@ class TestRecoverNotesImportDir(unittest.TestCase):
         self.assertIsNotNone(section)
         channel = section.GetChannel('TEM')
         self.assertEqual(_notes_text(channel), escape('persisted notes'))
+
+
+class TestRecoverNotesWithoutSave(unittest.TestCase):
+    """Without -save RecoverNotes is a dry run: it reports what would change and writes nothing.
+
+    Docs RC (prod-1.7.34, 2026-12-06): without -save it still copied notes files into the volume (and Clean deleted
+    stale copies) but did not save VolumeData.xml, leaving files and metadata out of step.
+    """
+
+    def setUp(self) -> None:
+        self._temp_dir = tempfile.mkdtemp(prefix='nornir-recover-notes-dry-')
+        self.addCleanup(lambda: shutil.rmtree(self._temp_dir, ignore_errors=True))
+        self.volume_path = os.path.join(self._temp_dir, 'volume')
+        self.import_path = os.path.join(self._temp_dir, 'import_src')
+        volume = _load_volume(self.volume_path)
+        [_added_block, block] = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
+        [_added_section, section] = block.GetOrCreateSection(1)
+        [_added_channel, channel] = section.UpdateOrAddChildByAttrib(ChannelNode.Create('TEM'), 'Name')
+        self.channel_path = channel.FullPath
+        volume.Save()
+
+    def _snapshot(self) -> dict[str, bytes]:
+        """Every file under the volume, by relative path, with its bytes."""
+        files: dict[str, bytes] = {}
+        for root, _dirs, names in os.walk(self.volume_path):
+            for name in names:
+                full = os.path.join(root, name)
+                with open(full, 'rb') as handle:
+                    files[os.path.relpath(full, self.volume_path)] = handle.read()
+        return files
+
+    def _run(self, save: bool) -> str:
+        args = Namespace(volumepath=self.volume_path, ImportDir=self.import_path, save_restoration=save)
+        with self.assertLogs(level='INFO') as captured, \
+                unittest.mock.patch('sys.stdout', new_callable=io.StringIO) as stdout:
+            logging.getLogger(__name__).info('start')
+            call_recover_import_meta_data(args)
+        return stdout.getvalue() + '\n'.join(captured.output)
+
+    def test_new_notes_are_reported_not_copied(self) -> None:
+        _write_notes(os.path.join(self.import_path, '0001_Section'), 'new notes')
+        before = self._snapshot()
+
+        output = self._run(save=False)
+
+        self.assertEqual(self._snapshot(), before)
+        self.assertIn('notes.txt', output)
+        self.assertIn('-save', output)
+
+    def test_stale_copy_is_not_deleted(self) -> None:
+        """A Notes element whose source file left the import folder would be cleaned; the dry run keeps its copy."""
+        source_dir = os.path.join(self.import_path, '0001_Section')
+        _write_notes(source_dir, 'kept', filename='0001_old.txt')
+        self._run(save=True)
+        os.remove(os.path.join(source_dir, '0001_old.txt'))
+        _write_notes(source_dir, 'replacement')
+        before = self._snapshot()
+        self.assertIn(os.path.join('TEM', '0001', 'TEM', '0001_old.txt'), before)
+
+        output = self._run(save=False)
+
+        self.assertEqual(self._snapshot(), before)
+        self.assertIn('0001_old.txt', output)
+
+    def test_save_writes_notes_and_metadata(self) -> None:
+        _write_notes(os.path.join(self.import_path, '0001_Section'), 'saved notes')
+
+        self._run(save=True)
+
+        self.assertTrue(os.path.isfile(os.path.join(self.channel_path, 'notes.txt')))
+        reloaded = _load_volume(self.volume_path, create=False)
+        channel = reloaded.GetBlock('TEM').GetSection(1).GetChannel('TEM')
+        self.assertEqual(_notes_text(channel), escape('saved notes'))
 
 
 class TestTryAddNotesRoundTrip(unittest.TestCase):
