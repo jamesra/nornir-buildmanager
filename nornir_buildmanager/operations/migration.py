@@ -297,13 +297,35 @@ _XMLHeadTagParser = re.compile(r'''
                                    (?P<Remaining>.+)? # Remaining text
                                    ''', re.VERBOSE)
 
+def _WriteNewBackup(filename: str, data: str) -> str:
+    """Write *data* to a backup beside *filename* that does not exist yet, and return its path.
+
+    The first backup is ``<name>.bak`` as before. When that is taken (an earlier repair), the next is
+    ``<name>.<UTC time>.bak``, with ``-2``, ``-3``... added if needed, so an older backup is never overwritten.
+    """
+    name = os.path.splitext(filename)[0]
+    stamp = datetime.datetime.now(datetime.UTC).strftime('%Y%m%dT%H%M%SZ')
+    candidates = [f'{name}.bak', f'{name}.{stamp}.bak']
+    candidates.extend(f'{name}.{stamp}-{i}.bak' for i in range(2, 1000))
+    for candidate in candidates:
+        try:
+            # 'x' fails when the file exists, so a backup is never replaced, even by a concurrent repair.
+            with open(candidate, 'x', encoding='utf-8', errors='surrogateescape', newline='') as f:
+                f.write(data)
+            return candidate
+        except FileExistsError:
+            continue
+    raise FileExistsError(f'No unused backup name for {filename}; {name}.bak and its timestamped variants exist')
+
+
 def TryRepairXMLFileAppendError(filename: str) -> bool:
     """Attempt to repair an XML file that has excess text after the closing element"""
 
     try:
-        with open(filename, 'r') as f:
+        # newline='' and surrogateescape keep the bytes as they are: text mode used to turn LF into CRLF on
+        # Windows, in the repaired file and in its backup.
+        with open(filename, 'r', encoding='utf-8', errors='surrogateescape', newline='') as f:
             data = f.read()
-            f.close()
 
         match = _XMLHeadTagParser.match(data)
         if match is None:
@@ -328,17 +350,12 @@ def TryRepairXMLFileAppendError(filename: str) -> bool:
         #trim the excess text after the endtag
         fixed_data = data[0:expected_length]
         
-        name, ext = os.path.splitext(filename)
-        backup_filename = name + '.bak'
-        with open(backup_filename, 'w') as f:
-            f.write(data)
-            f.close()
+        backup_filename = _WriteNewBackup(filename, data)
 
-        with open(filename, 'w') as f:
+        with open(filename, 'w', encoding='utf-8', errors='surrogateescape', newline='') as f:
             f.write(fixed_data)
-            f.close()
 
-        print(f'Removed excess text in {filename}: {remaining_text}')
+        print(f'Removed excess text in {filename}: {remaining_text} (original kept as {backup_filename})')
         return True
 
     except FileNotFoundError:
