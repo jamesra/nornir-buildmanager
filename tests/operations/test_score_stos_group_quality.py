@@ -91,11 +91,17 @@ def test_merge_refine_quality_summary(tmp_path: Path) -> None:
     """Refine diagnostics merge into the quality cache without requiring pair ZNCC."""
     group_dir = tmp_path / 'Grid16'
     stos_path = _write_stos(group_dir)
-    npz = group_dir / 'refine_pass02_diagnostics.npz'
+    # Refine writes the pair's passes under refine_diagnostics/<stos stem>.
+    npz_dir = group_dir / 'refine_diagnostics' / stos_path.stem
+    npz_dir.mkdir(parents=True)
+    npz = npz_dir / 'refine_pass02_diagnostics.npz'
     zncc = np.asarray([0.4, 0.8], dtype=np.float64)
     locked = np.asarray([True, True], dtype=bool)
     role = np.asarray([2, 2], dtype=np.int64)
     np.savez_compressed(npz, zncc=zncc, locked=locked, role=role)
+    # A folder-level file names no pair and is ignored, even with a later pass.
+    np.savez_compressed(group_dir / 'refine_pass05_diagnostics.npz', zncc=np.asarray([0.1]),
+                        locked=np.asarray([True]), role=np.asarray([2]))
 
     block._merge_refine_quality_summary(str(stos_path))
     cache = load_quality_cache(str(group_dir))

@@ -2333,7 +2333,7 @@ def _merge_refine_quality_summary(output_stos_path: str) -> None:
     if not os.path.isfile(output_stos_path):
         return
     group_folder = os.path.dirname(output_stos_path)
-    found = stos_quality.find_latest_refine_diagnostics(group_folder)
+    found = stos_quality.find_refine_diagnostics_for_stos(group_folder, output_stos_path)
     if found is None:
         return
     npz_path, pass_index = found
