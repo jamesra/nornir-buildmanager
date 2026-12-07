@@ -128,66 +128,54 @@ class InputTransformHandler:
         if len(self.InputTransformType) == 0:  # type: ignore[arg-type]
             return False, "No input transform to validate"
 
-        InputTransformNodes = self.FindAllFromParent("Transform[@Type='" + self.InputTransformType + "']")  # type: ignore[attr-defined]
-
-        for it in InputTransformNodes:
-            if it is not self and it is not None and it.NeedsValidation:
+        for it in self._InputTransformCandidates():
+            if it.NeedsValidation:
                 return True, f"Potential Input Transform needs validation: {it.FullPath}"
 
         return False, "No Input Transforms found requiring validation"
 
+    def _InputTransformCandidates(self) -> list:
+        """Return the transforms near this element that can be its recorded input transform.
+
+        These are the nearest parent's transforms of our InputTransformType, other than ourselves, and, when we
+        recorded the input's name, only those with that name. A section mapping holds one transform per control
+        section, all of one type; the stos transforms of a slice-to-slice or slice-to-volume group also record
+        that type as their input's, though the input lives in another group. Without the name check the first
+        sibling stood in for the input: after a center change gave a section a second control, every run cleaned
+        the second transform's overlay, diff and warped images, Cleanup deleted the second transform itself (Docs
+        RC, 2026-12-07), and two such sibling transforms recursed through each other's NeedsValidation.
+        """
+        input_type = self.InputTransformType
+        if not input_type:
+            return []
+
+        candidates = self.FindAllFromParent("Transform[@Type='" + input_type + "']")  # type: ignore[attr-defined]
+        if candidates is None:
+            return []
+
+        input_name = self.InputTransform
+        return [t for t in candidates
+                if t is not None and t is not self and (input_name is None or t.Name == input_name)]
+
     def InputTransformIsValid(self) -> tuple[bool, str]:
-        """ Verify that the input transform matches the checksum recorded for the input. """
+        """ Verify that the input transform matches the checksum recorded for the input.
+
+        An input that cannot be found here is not called invalid: it may live in another channel or group.
+        """
 
         InputTransformType = self.attrib.get('InputTransformType', None)  # type: ignore[attr-defined]
         if InputTransformType is None:
             return True, "No input transform"
 
-        if len(self.InputTransformType) > 0:  # type: ignore[arg-type]
+        candidates = self._InputTransformCandidates()
+        if not candidates:
+            return True, "Input transform not found beside this element"
 
-            # Check all of our transforms with a matching type until we find a match that is valid
-            nMatches = 0
-            InputTransformNode = self.FindFromParent("Transform[@Type='" + self.InputTransformType + "']")  # type: ignore[attr-defined, operator]
+        for InputTransformNode in candidates:
+            if self.IsInputTransformMatched(InputTransformNode):
+                return InputTransformNode.IsValid()
 
-            # Due to an obnoxious mistake the StosGroupTransforms can have the same input type as the .mosaic files.
-            # To work around this we check that the InputTransform is not ourselves
-            if InputTransformNode == self:
-                return True, "Could not validate input transform that was equal to self"
-
-            # If we find a transform of the same type and no matching checksum the input transform is invalid
-            # If there is no input transform we do not call it invalid since the input may exist in a different channel
-            # If we find a transform of the same type and matching checksum the input transform is valid
-
-            while InputTransformNode is not None:
-
-                if InputTransformNode is None:
-                    self.logger.warning(  # type: ignore[attr-defined]
-                        'Expected input transform not found.  This can occur when the transform lives in a different channel.  Leaving node alone: ' + self.ToElementString())  # type: ignore[attr-defined]
-                    return True, ""
-                else:
-                    nMatches += 1
-
-                valid, reason = InputTransformNode.IsValid()
-                if not valid:
-                    return False, reason
-                # else:
-                #     if InputTransformNode.InputTransformType is not None:
-                #         self.logger.debug('Check input transform of type: {0}'.format(self.InputTransformType))
-                #         InputTransformNode = InputTransformNode.FindFromParent("Transform[@Type='" + InputTransformNode.InputTransformType + "']")
-                #
-                #         continue
-
-                if self.IsInputTransformMatched(InputTransformNode):
-                    return True, ""
-                else:
-                    return False, "Input Transform cleaned because of Input Transform mismatch"
-
-            if nMatches > 0:  # If we had at least one hit then delete ourselves
-                return False, 'Input Transform mismatch'
-            else:
-                return True, ""
-
-        return True, ""
+        return False, "Input Transform cleaned because of Input Transform mismatch"
 
     @classmethod
     def EnumerateTransformDependents(cls, parent_node, checksum: str, type_name: str, recursive: bool,
