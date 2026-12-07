@@ -218,20 +218,24 @@ DEFAULT_FLIP_UD: bool = True
 
 
 def flip_ud_for_section(section_number: int, flip_list: list[int] | None) -> bool:
-    """Return the vertical pixel-flip flag for a section.
+    """Return the vertical pixel-flip flag for a section: the same for every section, listed in FlipList.txt or not.
 
-    FlipList.txt deliberately does not participate. The listed-section flip is a
-    coordinate concern: pmg.py mirrors tile Y positions and leaves pixels alone,
-    which is the established contract. Inverting this pixel flip per section
-    would mirror tile contents without reordering them, tearing every horizontal
-    seam.
-
-    # TODO: wire FlipList.txt to the mosaic coordinates in CreateMosaic, matching
-    # pmg.py. Needs a flipped dataset to verify against; no FlipList.txt exists
-    # in nornir-testdata today.
+    FlipList.txt is a coordinate concern (``invert_y_for_section``): pmg.py mirrors tile Y positions and leaves pixels
+    alone. Inverting this pixel flip per section would mirror tile contents without reordering them, tearing every
+    horizontal seam.
     """
     del section_number, flip_list
     return DEFAULT_FLIP_UD
+
+
+def invert_y_for_section(section_number: int, flip_list: list[int] | None) -> bool:
+    """Whether the section's Stage mosaic inverts stage Y: True unless FlipList.txt lists the section.
+
+    q001074 (James, 2026-12-07: "invert-y"): a listed section keeps the pixel flip and its mosaic is written with Y
+    un-inverted, as IDoc writes a listed section's mosaic with ``Flip=not Flip``. Checked on a synthetic stack only;
+    no flipped MRC dataset exists.
+    """
+    return not (flip_list and section_number in flip_list)
 
 
 def _wait_for_tile_tasks(tasks: Sequence, operation: str) -> None:
@@ -264,15 +268,19 @@ def _wait_for_tile_tasks(tasks: Sequence, operation: str) -> None:
             raise
 
 
-def stage_to_mosaic_offset(stage_pixels: NDArray[np.floating]) -> NDArray[np.floating]:
+def stage_to_mosaic_offset(stage_pixels: NDArray[np.floating], invert_y: bool = True) -> NDArray[np.floating]:
     """Tile offset (Y, X) in the mosaic from the tile's stage position (X, Y) in pixels.
 
     SerialEM's stage axes are not the camera's: the mosaic is the stage position transposed with Y negated, the same
     placement the IDOC importer gets from MosaicFile.Write (translation (-Y, X)). Passing (X, Y) through as (Y, X)
     placed left-right neighbours top-bottom (RC1_Crush, 2026-11-10), so the gain solve compared strips that do not overlap.
     The nm-per-pixel scale per axis is already applied to the stage position.
+
+    *invert_y* False keeps stage Y as is: a section listed in FlipList.txt (``invert_y_for_section``), as IDoc's
+    ``MosaicFile.Write(Flip=False)`` for a listed section.
     """
-    return np.array((-stage_pixels[1], stage_pixels[0]), dtype=np.float64)
+    y = -stage_pixels[1] if invert_y else stage_pixels[1]
+    return np.array((y, stage_pixels[0]), dtype=np.float64)
 
 
 def _save_tile(im: Image.Image, output_fullpath: str) -> None:
@@ -422,6 +430,9 @@ class MRCImport:
             return resolved_contrast[0]
 
         flip_ud = flip_ud_for_section(SectionNumber, FlipList)
+        invert_y = invert_y_for_section(SectionNumber, FlipList)
+        if not invert_y:
+            prettyoutput.Log(f"Section {SectionNumber} is in FlipList.txt: Stage Y is not inverted")
         staged: list[str] = []
 
         def pixel_source() -> str:
@@ -441,10 +452,10 @@ class MRCImport:
             if gain_first:
                 # Always known, so tiles made with other gains are crushed again. A fresh cache needs no staged copy.
                 import_gains = shared.CachedImportTileGains(histogram_cache_path, [mrc_fullpath],
-                                                            cls.GainsVariant(CropBorder, flip_ud))
+                                                            cls.GainsVariant(CropBorder, flip_ud, invert_y))
                 if import_gains is None:
                     import_gains = cls.SolveGains(pixel_source(), mrc_fullpath, histogram_cache_path, SectionNumber,
-                                                  CropBorder, flip_ud)
+                                                  CropBorder, flip_ud, invert_y)
                 gains_changed = shared.CleanCrushedFilterIfGainsChanged(channelObj, import_gains.checksum, logger)
                 reused = shared.ExistingGainFirstParams(channelObj, CrushK)
             if reused is not None:
@@ -544,7 +555,7 @@ class MRCImport:
         os.makedirs(LevelObj.FullPath, exist_ok=True)
 
         if not os.path.exists(transformObj.FullPath):
-            mosaicObj = cls.CreateMosaic(mrcfile, img_ext=OutputImageExt, crop_border=CropBorder)
+            mosaicObj = cls.CreateMosaic(mrcfile, img_ext=OutputImageExt, crop_border=CropBorder, invert_y=invert_y)
             mosaicObj.SaveToMosaicFile(transformObj.FullPath)
             if not shared.KeepPreviousStageMosaic(transformObj.FullPath, previous_stage, transformObj):
                 transformObj.ResetChecksum()
@@ -574,7 +585,8 @@ class MRCImport:
         # A legacy (uncrushed) filter created by this import is gain-first too; one that already exists keeps its kind.
         legacy_gain_first = crush_params is None and (added_filter or shared.IsLegacyGainFirstFilter(filterObj))
         if (gain_first and crush_params is not None or legacy_gain_first) and import_gains is None:
-            import_gains = cls.SolveGains(pixel_path, mrc_fullpath, histogram_cache_path, SectionNumber, CropBorder, flip_ud)
+            import_gains = cls.SolveGains(pixel_path, mrc_fullpath, histogram_cache_path, SectionNumber, CropBorder, flip_ud,
+                                          invert_y)
         if legacy_gain_first and import_gains is not None:
             shared.SetLegacyGainFirstAttributes(filterObj, import_gains.checksum)
             (yield filterObj)
@@ -601,15 +613,15 @@ class MRCImport:
 
     @staticmethod
     def SolveGains(mrc_path: str, source_path: str, histogram_cache_path: str, section_number: int, crop_border: int,
-                   flip_ud: bool) -> shared.ImportTileGains:
+                   flip_ud: bool, invert_y: bool = True) -> shared.ImportTileGains:
         """Brightness gain of each tile from the overlaps of the Stage placements, before any tile is quantized.
 
-        Tiles are read as the export will write them (cropped, flipped) and reduced by
-        ``shared.IMPORT_GAIN_DOWNSAMPLE`` for the strip statistics.
+        Tiles are read as the export will write them (cropped, flipped) and placed as Stage will place them
+        (*invert_y*), and reduced by ``shared.IMPORT_GAIN_DOWNSAMPLE`` for the strip statistics.
         """
         mrc_obj = MRCFile.Load(mrc_path)
         stride = shared.IMPORT_GAIN_DOWNSAMPLE
-        mosaic = MRCImport.CreateMosaic(mrc_obj, '.png', crop_border=crop_border)
+        mosaic = MRCImport.CreateMosaic(mrc_obj, '.png', crop_border=crop_border, invert_y=invert_y)
         shape = mrc_obj.img_shape - 2 * crop_border
         placements = tilegains.mosaic_placements(mosaic, float(shape[0]), float(shape[1]))
 
@@ -620,12 +632,18 @@ class MRCImport:
             return np.array(img[::stride, ::stride])
 
         return shared.SolveImportTileGains(histogram_cache_path, [source_path], placements, read_tile,
-                                           MRCImport.GainsVariant(crop_border, flip_ud), section_number=section_number)
+                                           MRCImport.GainsVariant(crop_border, flip_ud, invert_y),
+                                           section_number=section_number)
 
     @staticmethod
-    def GainsVariant(crop_border: int, flip_ud: bool) -> str:
-        """What besides the source decides the gains' tile geometry; part of the gains cache key."""
-        return f"crop{crop_border}-flip{int(flip_ud)}"
+    def GainsVariant(crop_border: int, flip_ud: bool, invert_y: bool = True) -> str:
+        """What besides the source decides the gains' tile geometry; part of the gains cache key.
+
+        A FlipList section (*invert_y* False) places its tiles differently, so its key differs; the key of every other
+        section is unchanged, so their cached gains stay valid.
+        """
+        variant = f"crop{crop_border}-flip{int(flip_ud)}"
+        return variant if invert_y else f"{variant}-yup"
 
     def __init__(self):
         """
@@ -866,13 +884,16 @@ class MRCImport:
         return shared.MinMaxGamma(minval, maxval, Gamma)  # type: ignore[arg-type]
 
     @staticmethod
-    def CreateMosaic(mrcfile, img_ext: str, crop_border: int = 0) -> nornir_imageregistration.Mosaic:
-        """Stage mosaic of the MRC's tiles; with *crop_border* the transforms place the tiles as cropped."""
+    def CreateMosaic(mrcfile, img_ext: str, crop_border: int = 0, invert_y: bool = True) -> nornir_imageregistration.Mosaic:
+        """Stage mosaic of the MRC's tiles; with *crop_border* the transforms place the tiles as cropped.
+
+        *invert_y* False (a FlipList.txt section) keeps stage Y as is (``stage_to_mosaic_offset``).
+        """
         mosaic = nornir_imageregistration.Mosaic()
 
         for (i, t) in enumerate(mrcfile.tile_meta):
             image_shape = mrcfile.img_shape - 2 * crop_border
-            pixel_position = stage_to_mosaic_offset(t.pixel_coords) + crop_border  # the cropped tile's origin is the border inside the frame
+            pixel_position = stage_to_mosaic_offset(t.pixel_coords, invert_y) + crop_border  # the cropped tile's origin is the border inside the frame
             tile_transform = nornir_imageregistration.transforms.factory.CreateRigidTransform(
                 target_image_shape=image_shape,
                 source_image_shape=image_shape,

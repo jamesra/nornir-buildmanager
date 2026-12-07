@@ -13,11 +13,14 @@ answers three questions per file, without importing anything:
    ``Mosaic.TranslateToZeroOrigin``, so it is reported but not counted as a
    change. Only a section with mixed-sign stage coordinates moves its tiles
    relative to each other, and that is what gates a reimport.
-3. **FlipList** - is there a ``FlipList.txt`` naming this section? MRC import
-   does not apply FlipList.txt: every section, listed or not, keeps the
-   historical baseline flip (``flip_ud_for_section``), so this check reports the
-   list but cannot find a change today. It would if MRC import starts honouring
-   the list.
+3. **FlipList** - is there a ``FlipList.txt`` naming this section? Every
+   section keeps the baseline pixel flip (``flip_ud_for_section``), but since
+   q001074 (2026-12-07) a listed section's Stage mosaic is written with stage
+   Y not inverted (``invert_y_for_section``), as IDoc does for listed sections.
+   An MRC import made before that ignored the list, so a listed section's tile
+   layout changes on reimport. ImportMRC reads FlipList.txt from the import
+   folder; this check reads it from the folder holding the ``.mrc``, else
+   from that folder's parent.
 
 Exit code is 0 when no file can change, 2 when at least one can, so it can gate
 a reimport.
@@ -43,6 +46,7 @@ from nornir_buildmanager.importers.mrc import (
     MRCFile,
     MRCTileHeaderFlags,
     flip_ud_for_section,
+    invert_y_for_section,
 )
 
 SIGN_BIT = 0x8000
@@ -89,9 +93,13 @@ def _raw_signed_fields(mrc: MRCFile, mrc_path: Path) -> dict[str, list[int]]:
 
 
 def _flip_list_for(mrc_path: Path) -> list[int] | None:
-    """Load FlipList.txt from the MRC file's directory, if present."""
+    """Load FlipList.txt from the MRC file's directory or, failing that, its parent (the import folder of the usual
+    ``<import>/<section>/<n>.mrc`` layout, where ImportMRC reads it)."""
     try:
-        return nornir_buildmanager.importers.GetFlipList(str(mrc_path.parent))
+        for folder in (mrc_path.parent, mrc_path.parent.parent):
+            if (folder / 'FlipList.txt').is_file():
+                return nornir_buildmanager.importers.GetFlipList(str(folder))
+        return []
     except Exception:
         return None
 
@@ -137,7 +145,9 @@ def inspect(mrc_path: Path) -> dict:
         report['flip_changes_output'] = None
     else:
         report['flip_ud'] = flip_ud_for_section(int(section_number), flip_list)
-        report['flip_changes_output'] = report['flip_ud'] != DEFAULT_FLIP_UD
+        report['invert_y'] = invert_y_for_section(int(section_number), flip_list)
+        # Imports before q001074 inverted Y for every section.
+        report['flip_changes_output'] = report['flip_ud'] != DEFAULT_FLIP_UD or not report['invert_y']
 
     # A stage wrap that every tile shares is removed by TranslateToZeroOrigin,
     # so it cannot move a tile relative to its neighbours. Only a straddling
@@ -207,7 +217,7 @@ def main() -> int:
             if report.get('metadata_changes'):
                 reasons.append(f"signed metadata fields {report['metadata_changes']}")
             if report.get('flip_changes_output'):
-                reasons.append('FlipList inverts the baseline flip')
+                reasons.append('FlipList.txt lists the section: Stage Y is no longer inverted')
             print(f"  {report['path']}: {'; '.join(reasons)}")
 
     if args.json:
