@@ -2244,7 +2244,7 @@
     </Pipeline>
 
     <Pipeline Name="RefineSectionAlignment"
-              Help="Refines slice-to-slice alignment at the given downsample level.  This pipeline is often used iteratively at higher and higher resolutions to improve registration quality.">
+              Help="Refines slice-to-slice alignment at the given downsample level.  This pipeline is often used iteratively at higher and higher resolutions to improve registration quality.  A pair is refined again only when its input transform or images change: the refine settings (-Spacing, -CellArea and the others) are not part of that check, so running again into an existing output group with new settings changes nothing.  To re-refine with new settings, remove the output group first (e.g. RemoveStosGroup -StosGroup Grid -Downsample 32), then run again.">
         <Arguments>
             <Argument flag="-SectionMap" default="FinalStosMap" dest="StosMap"
                       type="str" help="Map describing which sections register to each other"
