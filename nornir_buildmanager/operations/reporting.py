@@ -296,6 +296,17 @@ def _AbsoluePathFromRelativePath(node, path):
         return path
 
 
+def _assembled_image_levels(filter_node) -> list[float]:
+    """Downsamples of the filter's assembled images that exist on disk; empty when it has none.
+
+    Reads only: a filter without an ImageSet does not get one.
+    """
+    if not filter_node.HasImageset:
+        return []
+    return sorted(float(image.Parent.Downsample) for image in filter_node.Imageset.Images
+                  if os.path.exists(image.FullPath))
+
+
 def CopyImage(FilterNode, Downsample=1.0, OutputDir=None, Move=False, **kwargs):
     if OutputDir is None:
         return
@@ -309,11 +320,24 @@ def CopyImage(FilterNode, Downsample=1.0, OutputDir=None, Move=False, **kwargs):
     saveImageSet = False
     ImageNode = FilterNode.GetImage(Downsample)
     if ImageNode is None:
+        # The default -Filters matches every filter, and most (Raw8, Blob, ...) are never assembled: skip those.
+        # A filter that was assembled at other levels but not this one is an error: the user asked for a level
+        # that does not exist, and exporting nothing with exit 0 hid that (Docs RC, prod-1.7.36).
+        assembled_levels = _assembled_image_levels(FilterNode)
+        if not assembled_levels:
+            logger.warning("Unable to find or generate image to be copied: {0}".format(FilterNode.FullPath))
+            return None
         try:
             ImageNode = FilterNode.GetOrCreateImage(Downsample)
         except NornirUserException as e:
-            logger.warning("Unable to find or generate image to be copied: {0}".format(FilterNode.FullPath))
-            return None
+            section_node = FilterNode.FindParent('Section')
+            channel_node = FilterNode.FindParent('Channel')
+            raise NornirUserException(
+                f"ExportImages: section {section_node.Number if section_node is not None else '?'}, "
+                f"channel {channel_node.Name if channel_node is not None else '?'}, filter {FilterNode.Name} "
+                f"has no downsample {Downsample:g} image and it cannot be made from a finer one "
+                f"(assembled downsamples: {', '.join(f'{d:g}' for d in assembled_levels)}). "
+                f"Assemble that level first or export an assembled one. {FilterNode.FullPath}") from e
 
         saveImageSet = True
 
