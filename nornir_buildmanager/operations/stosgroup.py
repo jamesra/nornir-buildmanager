@@ -68,6 +68,11 @@ def ListStosGroups(BlockNode, **kwargs):
 
 
 def ListGroupSectionMappings(BlockNode, GroupName, Downsample, **kwargs):
+    """Print each transform of a stos group; a transform whose .stos file is gone is marked MISSING FILE.
+
+    The listing reads the metadata only and does not validate it. The registration stages rebuild a pair whose
+    .stos is missing on their next run.
+    """
     print("Slice-to-Slice Transform Groups")
     print("")
     StosGroup = _require_stos_group(BlockNode, GroupName, Downsample)
@@ -79,13 +84,15 @@ def ListGroupSectionMappings(BlockNode, GroupName, Downsample, **kwargs):
     for transforms in [sm.Transforms for sm in
                        sorted(StosGroup.SectionMappings, key=lambda sm: sm.MappedSectionNumber)]:
         for t in transforms:
-            print("{0:s}{1:s}{2:s}{3:s}{4:s}{5:s}{6:s}".format(repr(t.MappedSectionNumber).ljust(10),
-                                                               t.MappedChannelName.ljust(10),
-                                                               t.MappedFilterName.ljust(10),
-                                                               repr(t.ControlSectionNumber).ljust(10),
-                                                               t.ControlChannelName.ljust(10),
-                                                               t.ControlFilterName.ljust(10),
-                                                               t.Type.ljust(10)))
+            missing = '' if os.path.exists(t.FullPath) else f"MISSING FILE {t.FullPath}"
+            print("{0:s}{1:s}{2:s}{3:s}{4:s}{5:s}{6:s}{7:s}".format(repr(t.MappedSectionNumber).ljust(10),
+                                                                    t.MappedChannelName.ljust(10),
+                                                                    t.MappedFilterName.ljust(10),
+                                                                    repr(t.ControlSectionNumber).ljust(10),
+                                                                    t.ControlChannelName.ljust(10),
+                                                                    t.ControlFilterName.ljust(10),
+                                                                    t.Type.ljust(10),
+                                                                    missing).rstrip())
 
     print("")
 
