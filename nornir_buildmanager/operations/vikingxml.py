@@ -248,9 +248,15 @@ def KeepExistingDefaultStosGroup(existing_xml_path: str, OutputVolumeNode: ETree
     for attr_name, group_name in existing_root.attrib.items():
         if attr_name.lower() != 'defaultstosgroup':
             continue
-        exported = {group.attrib.get('Name') for group in OutputVolumeNode.findall('StosGroup')}
-        if group_name in exported:
+        groups = OutputVolumeNode.findall('StosGroup')
+        default_group = next((group for group in groups if group.attrib.get('Name') == group_name), None)
+        if default_group is not None:
             OutputVolumeNode.attrib[attr_name] = group_name
+            # Viking before 1.2.157 ignores DefaultStosGroup and opens the first StosGroup listed, so list the
+            # default first; the others keep their order (Docs RC, 2026-12-06).
+            if default_group is not groups[0]:
+                OutputVolumeNode.remove(default_group)
+                OutputVolumeNode.insert(list(OutputVolumeNode).index(groups[0]), default_group)
         else:
             prettyoutput.LogErr(
                 f"{existing_xml_path} had {attr_name}=\"{group_name}\", but this export has no StosGroup "

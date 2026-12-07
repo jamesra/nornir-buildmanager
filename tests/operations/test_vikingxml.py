@@ -362,8 +362,8 @@ def test_create_vikingxml_writes_then_fails_on_missing_stos() -> None:
 
 
 def _export_groups(temp_dir: str, group_names: list[str]) -> ETree.Element:
-    """CreateVikingXML for *group_names* of a two-group volume in *temp_dir*; return the written root."""
-    volume = _build_volume_with_stos_groups(['GroupA', 'GroupB'], volume_path=temp_dir)
+    """CreateVikingXML for *group_names* of a three-group volume in *temp_dir*; return the written root."""
+    volume = _build_volume_with_stos_groups(['GroupA', 'GroupB', 'GroupC'], volume_path=temp_dir)
     for name in group_names:
         _write_pending_stos_files(volume, name)
     vikingxml.CreateVikingXML(StosMapName='TestMap', StosGroupName=group_names, VolumeNode=volume,
@@ -387,7 +387,23 @@ def test_a_rebuild_keeps_a_hand_added_default_stos_group() -> None:
         _set_default_stos_group(temp_dir, 'DefaultStosGroup', 'GroupB')
         root = _export_groups(temp_dir, ['GroupA', 'GroupB'])
         assert root.attrib.get('DefaultStosGroup') == 'GroupB'
-        assert [g.attrib['Name'] for g in root.findall('StosGroup')] == ['GroupA', 'GroupB']
+        assert [g.attrib['Name'] for g in root.findall('StosGroup')] == ['GroupB', 'GroupA']
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_a_kept_default_stos_group_is_listed_first() -> None:
+    """Viking before 1.2.157 opens the first StosGroup listed, so the kept default moves first; the others keep
+    their order, and the StosGroups still follow the Sections."""
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        _export_groups(temp_dir, ['GroupA', 'GroupB', 'GroupC'])
+        _set_default_stos_group(temp_dir, 'DefaultStosGroup', 'GroupC')
+        root = _export_groups(temp_dir, ['GroupA', 'GroupB', 'GroupC'])
+        assert [g.attrib['Name'] for g in root.findall('StosGroup')] == ['GroupC', 'GroupA', 'GroupB']
+        tags = [child.tag for child in root]
+        assert tags.index('Sections') < tags.index('StosGroup')
+        assert len(root.findall('StosGroup/stos')) == 3
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
