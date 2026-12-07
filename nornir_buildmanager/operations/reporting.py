@@ -153,7 +153,8 @@ class HTMLPaths(object):
 
         (filename, _) = os.path.splitext(self._OutputFile)
 
-        self._OutputPagePrefix = f"{filename}_"
+        # Later pages are <name>_<n>.html; OutputPage adds the underscore.
+        self._OutputPagePrefix = filename
 
         (self._ThumbnialRootRelative, self._ThumbnailDir) = self.__ThumbnailPaths()
 
@@ -1256,14 +1257,15 @@ def DictToPage(HTML, RowDict, Paths, SortedKeys, iPage=0, RowsPerPage=50, Indent
 
 def AddPageNavigation(HTML, Paths, SortedKeys, NumPages, iPage=0, RowsPerPage=50, ):
     """Add next/prev buttons and a button for every page number"""
-    if iPage < NumPages:
-        pageRange = __getFirstAndLastKeysForPage(SortedKeys, iPage, RowsPerPage)
+    # Next and Prev are labelled with the sections of the page they link to.
+    if iPage + 1 < NumPages:
+        pageRange = __getFirstAndLastKeysForPage(SortedKeys, iPage + 1, RowsPerPage)
         nextPage = HTMLAnchorTemplate % {'href': Paths.OutputPage(iPage + 1),
                                          'body': f'Next {pageRange[0]} - {pageRange[1]}&nbsp;'}
         HTML.Add(nextPage)
 
     if iPage > 0:
-        pageRange = __getFirstAndLastKeysForPage(SortedKeys, iPage, RowsPerPage)
+        pageRange = __getFirstAndLastKeysForPage(SortedKeys, iPage - 1, RowsPerPage)
         prevPage = HTMLAnchorTemplate % {'href': Paths.OutputPage(iPage - 1),
                                          'body': f'&nbsp;Prev {pageRange[0]} - {pageRange[1]}'}
         HTML.Add(prevPage)
