@@ -574,10 +574,14 @@ def pair_uses_masks(control_filter: FilterNode, mapped_filter: FilterNode) -> bo
         uses_masks = False
         if filter_node.FullPath not in _full_frame_mask_filters_logged:
             _full_frame_mask_filters_logged.add(filter_node.FullPath)
-            prettyoutput.Log(f"{filter_node.FullPath}: no Assemble Mask filter; "
-                             "registering with a full-frame mask")
-            logging.getLogger(__name__).warning(
-                "%s: no Assemble Mask filter; registering with a full-frame mask", filter_node.FullPath)
+            section = filter_node.FindParent('Section')
+            channel = filter_node.FindParent('Channel')
+            mask_name = filter_node.MaskName or filter_node.DefaultMaskName
+            message = (f"Section {getattr(section, 'Number', '?')} channel {getattr(channel, 'Name', '?')} "
+                       f"filter {filter_node.Name}: mask filter {mask_name} does not exist; registering with a "
+                       f"full-frame mask ({filter_node.FullPath})")
+            prettyoutput.Log(message)
+            logging.getLogger(__name__).warning(message)
     return uses_masks
 
 

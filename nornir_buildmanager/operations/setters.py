@@ -12,6 +12,7 @@ from nornir_imageregistration import noise_crush
 
 import nornir_buildmanager
 import nornir_buildmanager.volumemanager
+from nornir_buildmanager.exceptions import NornirUserException
 
 
 def SetFilterLock(Node, Locked, **kwargs):
@@ -190,8 +191,21 @@ def SetFilterContrastLocked(FilterNode, Locked, **kwargs):
         return FilterNode.Parent
 
 
-def SetFilterMaskName(FilterNode, MaskName, **kwargs):
-    logger = logging.getLogger(__name__ + '.SetFilterContrastLocked')
+def SetFilterMaskName(FilterNode, MaskName: str, **kwargs):
+    """Set the filter's MaskName; a mask filter the channel does not have raises, listing the channel's filters.
+
+    Docs RC (2026-12-06): a mistyped mask name was accepted and refine then registered full-frame, against the rule
+    that every registration uses the masks (James, 2026-11-20).
+    """
+    logger = logging.getLogger(__name__ + '.SetFilterMaskName')
+
+    channel = FilterNode.Parent
+    if channel.GetFilter(MaskName) is None:
+        section = FilterNode.FindParent('Section')
+        filter_names = ', '.join(sorted(f.Name for f in channel.Filters))
+        raise NornirUserException(
+            f"Mask filter {MaskName} does not exist in section {section.Number} channel {channel.Name}; "
+            f"MaskName of filter {FilterNode.Name} not changed. Filters in that channel: {filter_names}")
 
     FilterNode.MaskName = MaskName
 
