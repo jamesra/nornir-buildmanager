@@ -138,17 +138,20 @@ class XContainerElementWrapper(XResourceElementWrapper):
 
         return super(XContainerElementWrapper, self).IsValid()
 
-    def RepairMissingLinkElements(self, recurse: bool = True):
+    def RepairMissingLinkElements(self, recurse: bool = True) -> int:
         """
         Searches all subdirectories under the element.  Any VolumeData.xml files
         found are loaded and a link is created for the top level element.  Written
         to repair the case where a VolumeData.xml is deleted and we want to recover
         at least some of the data.
+
+        Returns the number of links added, here and (with *recurse*) below.
         """
 
         if self.SaveAsLinkedElement is False:
-            return  # This element is not saved as a linked element
+            return 0  # This element is not saved as a linked element
 
+        found = 0
         with os.scandir(self.FullPath) as pathscan:
             for path in filter(lambda p: p.is_dir() and p.name[0] != '.', pathscan):
 
@@ -176,6 +179,7 @@ class XContainerElementWrapper(XResourceElementWrapper):
                         self.append(loadedElement)
                         # prettyoutput.Log("\tAdded: {0}".format(loadedElement))
                         self.ChildrenChanged = True
+                        found += 1
                         prettyoutput.Log(f"Found missing linked container {dirname}")
                 except FileNotFoundError:
                     prettyoutput.Log("Could not open {0}".format(dirname))
@@ -184,7 +188,9 @@ class XContainerElementWrapper(XResourceElementWrapper):
             if recurse:
                 for child in self:
                     if hasattr(child, "RepairMissingLinkElements"):
-                        child.RepairMissingLinkElements(recurse)  # type: ignore[union-attr]
+                        found += child.RepairMissingLinkElements(recurse)  # type: ignore[union-attr]
+
+        return found
 
     @staticmethod
     def _load_wrap_link_element(fullpath: str):

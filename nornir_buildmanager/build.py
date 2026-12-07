@@ -148,7 +148,7 @@ def _AddRecoverNotesParser(root_parser: argparse.ArgumentParser, subparsers):
 
 def _AddRecoverParser(root_parser: argparse.ArgumentParser, subparsers):
     recover_parser = subparsers.add_parser('RecoverLinks',
-                                           help='Used to recover missing meta-data.  This searches child directories for VolumeData.xml files and re-links them to the parent element in volume path.  This command does not recurse and does not need to be run on the top-level volume directory.', )
+                                           help='Used to recover missing meta-data.  This searches the folders directly under volumepath for VolumeData.xml files and re-links them to the element in volumepath.  Sections sit one level down (volume/<block>/<section>), so a section, channel, filter or stos group whose link was dropped is found only with -recurse; without it, run on the volume folder, only a missing block is found.', )
     recover_parser.set_defaults(func=call_recover_links, parser=root_parser)
 
     recover_parser.add_argument('volumepath',
@@ -160,7 +160,7 @@ def _AddRecoverParser(root_parser: argparse.ArgumentParser, subparsers):
                                 action='store_true',
                                 required=False,
                                 default=False,
-                                help='Set this flag to include sub-directories',
+                                help='Also search every folder below volumepath, re-linking at each level. Needed to recover sections and anything below them when volumepath is the volume folder',
                                 dest='recurse')
 
     recover_parser.add_argument('-save',
@@ -259,7 +259,14 @@ def print_help(args):
 def call_recover_links(args):
     """This function checks for missing link elements in a volume and adds them back to the volume"""
     volumeObj = nornir_buildmanager.volumemanager.volumemanager.VolumeManager.Load(args.volumepath)
-    volumeObj.RepairMissingLinkElements(recurse=args.recurse)  # type: ignore[union-attr]
+    found = volumeObj.RepairMissingLinkElements(recurse=args.recurse)  # type: ignore[union-attr]
+
+    if found == 0 and not args.recurse:
+        msg = (f"RecoverLinks found no missing links directly under {args.volumepath}. Without -recurse only "
+               f"the folders one level down are searched; sections sit two levels down (<block>/<section>). "
+               f"Run again with -recurse to search the whole volume.")
+        logging.getLogger(__name__).warning(msg)
+        prettyoutput.Log(msg)
 
     if args.save_restoration:
         volumeObj.Save()  # type: ignore[union-attr]
