@@ -86,14 +86,24 @@ class SectionToSectionMappingTest(test_sectionimage.ImportLMImages):
     def testCreateSectionToSectionMapping_center_one(self):
         self.runCreateSectionToSectionMappingForCenter(1)
 
+    def assertUnknownCenterRefused(self, center: int):
+        """A center that is not a section is refused; it was saved as given while the tree was built toward the
+        nearest section, and the next stage failed with a cycle (Docs RC, 2026-12-07)."""
+        BlockNode = self._GetResetBlockNode()
+        with self.assertRaises(NornirUserException):
+            CreateOrUpdateSectionToSectionMapping(
+                Parameters={'NumAdjacentSections': 1, 'CenterSection': center}, block_node=BlockNode,
+                ChannelsRegEx="*", FiltersRegEx="*", Logger=self.Logger)
+        self.assertIsNone(BlockNode.GetStosMap('PotentialRegistrationChain'))
+
     def testCreateSectionToSectionMapping_center_twelve(self):
-        self.runCreateSectionToSectionMappingForCenter(12)
+        self.assertUnknownCenterRefused(12)
 
     def testCreateSectionToSectionMapping_center_zero(self):
-        self.runCreateSectionToSectionMappingForCenter(0)
+        self.assertUnknownCenterRefused(0)
 
     def testCreateSectionToSectionMapping_center_thirteen(self):
-        self.runCreateSectionToSectionMappingForCenter(13)
+        self.assertUnknownCenterRefused(13)
 
         # center = 1
         # self.GenerateStosMap(center, adjacentThreshold=1, Logger=self.Logger)
