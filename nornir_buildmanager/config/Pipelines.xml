@@ -707,7 +707,7 @@
                     <PythonCall Function="setters.RefuseCrushedContrast" FilterNode="#FilterNode"/>
                     <!-- AdjustContrast reads the histogram built from its input transform (Histogram stage, e.g.
                          _Thr10.0), not the import's RawDataHistogram, which records the import's own cutoffs -->
-                    <Iterate VariableName="HistogramNode" XPath="Histogram[@InputTransformType]" Validate="False">
+                    <Iterate VariableName="HistogramNode" XPath="Histogram" Validate="False">
                         <PythonCall Function="setters.SetContrastRange"
                                     HistogramElement="#HistogramNode" MinValue="#MinValue" MaxValue="#MaxValue"
                                     GammaValue="#GammaValue"/>

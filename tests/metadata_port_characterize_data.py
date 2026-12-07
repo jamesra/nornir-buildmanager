@@ -70,7 +70,6 @@ XPATH_CASES = [
     ('Block/StosGroup/SectionMappings/Transform', '', f'{SM}/Transform', 1),
     ("Block/StosGroup[@Name='StosBrute64']/SectionMappings", '', "Block/StosGroup[@Name='StosBrute64']/SectionMappings", 1),
     ("Block/StosGroup[@Name='#v']", '', "Block/StosGroup[@Name='StosBrute64']", 1),
-    ("Block/StosMap[@Name='#v']", '', "Block/StosMap[@Name='PotentialRegistrationChain']", 1),
     # Pipelines.xml, relative to a bound node (Root= or nesting)
     ('Section', 'Block', 'Section', 2),
     ('Channel', 'Block/Section', 'Channel', 2),

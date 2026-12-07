@@ -77,6 +77,12 @@ def SetPruneThreshold(PruneNode, Value, **kwargs):
 def SetContrastRange(HistogramElement, MinValue, MaxValue, GammaValue, **kwargs):
     logger = logging.getLogger(__name__ + '.SetContrastRange')
 
+    # AdjustContrast reads the histogram built from its input transform. The import's RawDataHistogram has no
+    # InputTransformType and records the import's own cutoffs, so leave it alone. Checked here rather than with a
+    # Histogram[@InputTransformType] XPath, because Pipelines.xml XPaths use only simple steps (volume metadata port).
+    if HistogramElement.attrib.get('InputTransformType') is None:
+        return
+
     if math.isnan(MinValue):
         minStr = "Default/Unchanged"
     else:
