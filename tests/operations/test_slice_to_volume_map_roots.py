@@ -44,6 +44,7 @@ class _Group:
     Name: str = "Grid16"
     Downsample: int = 16
     Parent: _Block = field(default_factory=_Block)
+    SectionMappings: list[object] = field(default_factory=list)
 
     def TransformsForMapping(self, mapped: int, control: int) -> list[object]:
         return [object()]
@@ -62,3 +63,29 @@ def test_empty_map_raises_naming_the_map() -> None:
     message = _run(_StosMap("FinalStosMap", [], CenterSection=695))
     assert "FinalStosMap" in message
     assert "no section pairs" in message
+
+
+def test_split_chain_raises_naming_each_detached_root() -> None:
+    # Center 695; 694 -> 695 kept, 696 -> 695 removed, so 696 and 697 hang off 696.
+    stos_map = _StosMap("FinalStosMap", [_Mapping(695, [694]), _Mapping(696, [697])], CenterSection=695)
+    message = _run(stos_map)
+    assert "FinalStosMap" in message
+    assert "section 696 has no control in FinalStosMap" in message
+    assert "[696, 697]" in message
+    assert "section 695 has no control" not in message
+
+
+def test_split_chain_without_center_lists_every_root() -> None:
+    stos_map = _StosMap("FinalStosMap", [_Mapping(695, [694]), _Mapping(696, [697])])
+    message = _run(stos_map)
+    assert "section 695 has no control in FinalStosMap" in message
+    assert "section 696 has no control in FinalStosMap" in message
+
+
+def test_single_chain_passes_the_check() -> None:
+    stos_map = _StosMap("FinalStosMap", [_Mapping(695, [694, 696]), _Mapping(696, [697])], CenterSection=695)
+    stage = block.BuildSliceToVolumeTransforms(stos_map, _Group(), OutputMap="SliceToVolume",  # type: ignore[arg-type]
+                                               OutputGroupName="SliceToVolume", Downsample=16, Enrich=False,
+                                               Tolerance=None)
+    with pytest.raises(AssertionError, match="wrote output"):
+        next(stage)

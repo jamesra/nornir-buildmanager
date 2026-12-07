@@ -4346,6 +4346,43 @@ def slice_to_volume_missing_pairs(rt: registrationtree.RegistrationTree,
     return missing
 
 
+def slice_to_volume_detached_roots(rt: registrationtree.RegistrationTree,
+                                   center_section: int | None) -> list[tuple[int, list[int]]]:
+    """Roots of a StosMap's registration tree other than the center, as (root, sections registered through it).
+
+    Each root is its own volume frame, so more than one root puts the volume in several frames. With no center
+    every root is listed. A single root is one frame and returns nothing.
+    """
+    if len(rt.RootNodes) < 2:
+        return []
+    detached: list[tuple[int, list[int]]] = []
+    for root_number in sorted(rt.RootNodes):
+        if root_number == center_section:
+            continue
+        subtree: list[int] = []
+        stack = [rt.RootNodes[root_number]]
+        while stack:
+            node = stack.pop()
+            subtree.append(node.SectionNumber)
+            stack.extend(node.Children)
+        detached.append((root_number, sorted(subtree)))
+    return detached
+
+
+def detached_roots_message(detached: list[tuple[int, list[int]]], chain_count: int,
+                           stos_map_node: StosMapNode) -> str:
+    """User-facing summary of StosMap chains that do not reach the center section."""
+    center = stos_map_node.CenterSection
+    lines = [f"  section {root} has no control in {stos_map_node.Name}; {len(subtree)} section(s) hang off it: "
+             f"{subtree}" for root, subtree in detached]
+    return (f"SliceToVolume stopped before writing: StosMap '{stos_map_node.Name}' splits into {chain_count} "
+            f"unconnected chains, so the volume would be built in several frames"
+            + (f" (center section {center})" if center is not None else " (the map has no center section)")
+            + ".\n" + "\n".join(lines) +
+            f"\nAdd the missing pair for each listed section (register it to a neighbour that reaches "
+            f"{center if center is not None else 'the center'}), or remove those sections from the map.")
+
+
 def missing_pairs_message(missing: list[tuple[int, int, list[int]]], stos_map_node: StosMapNode,
                           input_group: StosGroupNode) -> str:
     """User-facing summary of StosMap pairs that have no transform, with the sections they would leave stale."""
@@ -4426,6 +4463,15 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
         message = (f"SliceToVolume stopped before writing: StosMap '{stos_map_node.Name}' has no section pairs, "
                    f"so no section can be registered to the volume. Add the pairs (e.g. AlignSections) or pass "
                    f"-InputMap naming a map that has them.")
+        logging.getLogger(__name__ + '.BuildSliceToVolumeTransforms').error(message)
+        prettyoutput.LogErr(message)
+        raise NornirUserException(message)
+
+    # A pair removed from the middle of the chain left a second root, and the sections below it were registered to
+    # it instead of the center: the volume ended up in two frames with exit 0 (Docs RC, 2026-12-06).
+    detached = slice_to_volume_detached_roots(rt, stos_map_node.CenterSection)
+    if detached:
+        message = detached_roots_message(detached, len(rt.RootNodes), stos_map_node)
         logging.getLogger(__name__ + '.BuildSliceToVolumeTransforms').error(message)
         prettyoutput.LogErr(message)
         raise NornirUserException(message)
