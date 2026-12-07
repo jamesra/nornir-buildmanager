@@ -115,6 +115,8 @@ class TestSliceToVolumeProgress(unittest.TestCase):
         rt.GenerateOrderedMappingsToRootNode.return_value = [step, step, step]
 
         output_group = mock.Mock()
+        # No earlier outputs: nothing for the old-center cleanup to remove.
+        output_group.SectionMappings = []
         output_map = mock.Mock()
 
         with mock.patch.object(block_mod, "__StosMapToRegistrationTree", return_value=rt):
@@ -302,6 +304,9 @@ class TestScaleAndBlendProgress(unittest.TestCase):
 
         input_group = mock.Mock()
         input_group.Downsample = 32
+        input_group.Name = "Grid32"
+        # A slice-to-slice group: no StosMap with a center, so no superseded outputs are cleaned.
+        input_group.FindParent.return_value = None
         parent = mock.Mock()
         input_group.Parent = parent
         output_group = mock.Mock()
