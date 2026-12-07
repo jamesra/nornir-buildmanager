@@ -701,3 +701,21 @@ def test_no_volume_path_is_logged_only_when_there_is_none(tmp_path, caplog: pyte
     with caplog.at_level(logging.INFO):
         _export_with_about(str(tmp_path), '<Volume path="http://about.example/v"/>')
     assert not _logged_no_volume_path(caplog)
+
+
+def test_stos_map_and_group_check_on_a_saved_and_loaded_volume(tmp_path) -> None:
+    """The check finds the maps and groups of a volume saved and loaded through VolumeManager (linked Blocks)."""
+    import importlib.util
+
+    from nornir_buildmanager.volumemanager import VolumeManager
+
+    path = os.path.join(os.path.dirname(__file__), 'test_stos_warp_metrics_keeps_stos.py')
+    spec = importlib.util.spec_from_file_location('_warp_metrics_helpers_vx', path)
+    assert spec is not None and spec.loader is not None
+    helpers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helpers)
+
+    volume = VolumeManager.Load(helpers.make_volume(str(tmp_path)))
+    vikingxml._require_stos_map_and_groups(volume, 'FinalStosMap', ['Grid32'])
+    with pytest.raises(NornirUserException, match="existing StosMaps: FinalStosMap"):
+        vikingxml._require_stos_map_and_groups(volume, 'SliceToVolume', ['Grid32'])

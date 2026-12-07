@@ -974,15 +974,18 @@ class NornirBuildTestBase(testbase.TestBase):
         pass
 
     def RunCreateVikingXML(self, OutputFile, StosGroup=None, StosMap=None):
+        """Run CreateVikingXML; with no StosGroup and StosMap it exports the mosaics only.
 
-        if StosGroup is None:
-            StosGroup = 'SliceToVolume1'
+        The None defaults used to name SliceToVolume1 / SliceToVolume, which do not exist before SliceToVolume
+        runs; CreateVikingXML now fails on an unknown map or group instead of exporting no transforms.
+        """
+        stos_args = []
+        if StosGroup is not None:
+            stos_args += ['-StosGroup', StosGroup]
+        if StosMap is not None:
+            stos_args += ['-StosMap', StosMap]
 
-        if StosMap is None:
-            StosMap = 'SliceToVolume'
-
-        buildArgs = self._CreateBuildArgs('CreateVikingXML', '-StosGroup', StosGroup, '-StosMap', StosMap,
-                                          '-OutputFile', OutputFile)
+        buildArgs = self._CreateBuildArgs('CreateVikingXML', *stos_args, '-OutputFile', OutputFile)
 
         if not self.TestOutputURL is None:
             buildArgs.extend(['-Host', self.TestOutputURL])
