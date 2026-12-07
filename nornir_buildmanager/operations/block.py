@@ -5400,18 +5400,36 @@ def _stos_pair_key(transform_node: TransformNode) -> tuple:
             transform_node.ControlSectionNumber, transform_node.ControlChannelName, transform_node.ControlFilterName)
 
 
-def _clean_outputs_without_input(stage: str, input_pairs: set[tuple], output_group: StosGroupNode) -> bool:
-    """Clean each transform of ``output_group`` whose pair is not in ``input_pairs``; return True if one was cleaned.
+def _clean_outputs_without_input(stage: str, input_group: StosGroupNode, output_group: StosGroupNode) -> bool:
+    """Clean each output transform whose input the input group has replaced; return True if one was cleaned.
 
     ScaleStosGroup and LinearBlendStosGroup write one output per input transform, matched by pair, and never removed
     an output whose input was gone. After a center change SliceToVolume replaces each section's transform with one
     to the new center, and SliceToVolumeLinear1 kept the old pairs while its input group no longer had them (Docs
-    RC, 2026-12-07). ``input_pairs`` is taken before the stage cleans inputs missing on disk, so only a pair the
-    input group does not name at all is cleaned. Clean keeps locked outputs and honours no-delete mode.
+    RC, 2026-12-07).
+
+    Only slice-to-volume inputs are handled: groups with a map named like the group without its downsample
+    (SliceToVolume16 -> 'SliceToVolume', which SliceToVolume writes) that has a center. There each section has one
+    transform, so another pair for a section the input registers is superseded. A slice-to-slice group (Grid,
+    StosBrute, CMP) can hold several controls per section, and another stage can write the same output group (a
+    Grid1 refined at downsample 1 and also scaled from Grid8), so nothing is cleaned for those. An output pair
+    absent from the input is cleaned when the input registers its mapped section (same channel and filter) to
+    another control, or when its mapped section is the center, which has no transform of its own. A section the
+    input does not have is kept. Call before the stage cleans inputs missing on disk. Clean keeps locked outputs
+    and honours no-delete mode.
     """
+    block_node = input_group.FindParent('Block')
+    stos_map = block_node.GetStosMap(re.sub(r'\d+$', '', input_group.Name)) if block_node is not None else None
+    center = stos_map.CenterSection if stos_map is not None else None
+    if center is None:
+        return False
+
+    input_pairs = {_stos_pair_key(t) for t in iter_stos_group_transforms(input_group)}
+    input_mapped = {pair[0:3] for pair in input_pairs}
     cleaned = False
     for output_transform in list(iter_stos_group_transforms(output_group)):
-        if _stos_pair_key(output_transform) in input_pairs:
+        pair = _stos_pair_key(output_transform)
+        if pair in input_pairs or (pair[0:3] not in input_mapped and pair[0] != center):
             continue
         reason = f"{stage}: its input group no longer has this pair, cleaning: {output_transform.FullPath}"
         logging.getLogger(__name__ + '.' + stage).info(reason)
@@ -5457,8 +5475,7 @@ def ScaleStosGroup(InputStosGroupNode: StosGroupNode, OutputDownsample: int, Out
     failures: list[str] = []
 
     input_cleaned = False
-    input_pairs = {_stos_pair_key(t) for t in iter_stos_group_transforms(InputStosGroupNode)}
-    if _clean_outputs_without_input("ScaleStosGroup", input_pairs, OutputGroupNode):
+    if _clean_outputs_without_input("ScaleStosGroup", InputStosGroupNode, OutputGroupNode):
         (yield OutputGroupNode)
 
     for InputTransformNode in iter_stos_group_transforms(InputStosGroupNode):
@@ -5620,8 +5637,7 @@ def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str
     failures: list[str] = []
 
     input_cleaned = _record_edited_input_transforms("LinearBlendStosGroup", InputStosGroupNode)
-    input_pairs = {_stos_pair_key(t) for t in iter_stos_group_transforms(InputStosGroupNode)}
-    if _clean_outputs_without_input("LinearBlendStosGroup", input_pairs, OutputGroupNode):
+    if _clean_outputs_without_input("LinearBlendStosGroup", InputStosGroupNode, OutputGroupNode):
         (yield OutputGroupNode)
 
     for InputTransformNode in iter_stos_group_transforms(InputStosGroupNode):

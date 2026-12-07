@@ -15,6 +15,7 @@ import nornir_imageregistration
 import numpy as np
 import pytest
 from nornir_buildmanager import build
+from nornir_buildmanager.operations import block as block_ops
 from nornir_buildmanager.volumemanager import (
     BlockNode,
     ChannelNode,
@@ -199,3 +200,20 @@ def test_center_change_keeps_locked_slice_to_volume_transform(volume_dir: str) -
 
     _run(volume_dir, *SLICE_TO_VOLUME)
     assert _pairs(volume_dir, 'SliceToVolume16') == {'T1-4', 'T2-4', 'T3-2', 'T3-4', 'T5-4'}
+
+
+def test_scale_and_linear_keep_slice_to_slice_outputs(volume_dir: str) -> None:
+    """A slice-to-slice output group can hold pairs another stage wrote; the output cleanup leaves them alone."""
+    volume = VolumeManager.Load(volume_dir)
+    block = volume.find('Block')
+    grid16 = block.find("StosGroup[@Name='Grid16']")
+    _, grid1 = block.GetOrCreateStosGroup('Grid1', 1)
+    _add(grid1, 3, 2, 'Grid', None, 0)  # e.g. refined at downsample 1; Grid16 maps 3 to 2 and 4
+    _add(grid1, 1, 5, 'Grid', None, 0)  # a control Grid16 does not have for section 1
+    assert not block_ops._clean_outputs_without_input('ScaleStosGroup', grid16, grid1)
+    assert _pairs_in(grid1) == {'T3-2', 'T1-5'}
+
+
+def _pairs_in(group: StosGroupNode) -> set[str]:
+    return {f'T{t.MappedSectionNumber}-{t.ControlSectionNumber}'
+            for mapping in group.findall('SectionMappings') for t in mapping.findall('Transform')}
