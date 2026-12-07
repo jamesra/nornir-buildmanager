@@ -2002,7 +2002,7 @@
                       help="Number of adjacent sections to attempt registration with."
                       required="False"/>
             <Argument flag="-AngleRange" default="" dest="AngleSearchRange"
-                      type="FloatRange" help="Range of angles to check in degrees not radians"
+                      type="FloatRange" help="Angles to check, in degrees (e.g. -10:10).  With -Method BruteForce only these angles are swept, so a range that misses the true rotation gives a wrong registration.  With -Method LogPolar (default) the log-polar estimate picks the angle and the range is read only by the last fallback sweep, so it rarely changes the result.  Empty (default) checks every 2 degrees."
                       required="False"/>
             <Argument flag="-Channels" default="*" dest="ChannelsRegEx"
                       type="str" help="Regular expression describing channels to be aligned"
@@ -2021,7 +2021,7 @@
                       dest="OutputStosMap" type="str" help="Name assigned to generated stos map."
                       required="False"/>
             <Argument flag="-NoFlipCheck" action="store_true" dest="NoFlipCheck"
-                      help="Do not check for flipped sections.  Use this option if it is impossible for images to be flipped.  Doubles execution speed."
+                      help="Do not check for flipped sections.  Use this option if it is impossible for images to be flipped.  About halves the time of -Method BruteForce; -Method LogPolar takes about the same time either way."
                       required="False"/>
             <Argument flag="-Method" dest="Method" help="Method to use for intitial registration"
                       type="nornir_imageregistration.settings.SliceToSliceMethod"
