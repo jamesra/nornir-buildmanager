@@ -783,7 +783,7 @@
             <Argument flag="-Channels" dest="ChannelRegEx" default="*"
                       help="Regular expression describing channels to be edited" required="False"/>
             <Argument flag="-Transform" dest="TransformRegEx" default="*"
-                      help="Name of the transform to lock/unlock" required="False"/>
+                      help="Name of the transform to lock/unlock.  A regular expression matched against the whole name: Grid matches Grid only, Grid.* also matches GridX.  * selects every transform." required="False"/>
         </Arguments>
 
         <Iterate VariableName="SectionNode" XPath="Block/Section">
@@ -793,7 +793,7 @@
                 <RequireMatch Attribute="Name" RegEx="#ChannelRegEx"/>
 
                 <Iterate VariableName="TransformNode" XPath="Transform" Validate="False">
-                    <RequireMatch Attribute="Name" RegEx="#TransformRegEx"/>
+                    <RequireMatch Attribute="Name" RegEx="#TransformRegEx" FullMatch="True"/>
 
                     <PythonCall Function="setters.SetLocked" Node="#TransformNode"
                                 Locked="#Locked"/>
@@ -811,7 +811,7 @@
             <Argument flag="-Channels" dest="ChannelRegEx" default="*"
                       help="Regular expression describing channels to be edited" required="False"/>
             <Argument flag="-Transform" dest="TransformRegEx" default="*"
-                      help="Regular expression describing transform names whose input transform checksum is updated" required="False"/>
+                      help="Regular expression describing transform names whose input transform checksum is updated, matched against the whole name: Grid matches Grid only, Grid.* also matches GridX.  * selects every transform." required="False"/>
         </Arguments>
 
         <Iterate VariableName="SectionNode" XPath="Block/Section">
@@ -821,7 +821,7 @@
                 <RequireMatch Attribute="Name" RegEx="#ChannelRegEx"/>
 
                 <Iterate VariableName="TransformNode" XPath="Transform" Validate="False">
-                    <RequireMatch Attribute="Name" RegEx="#TransformRegEx"/>
+                    <RequireMatch Attribute="Name" RegEx="#TransformRegEx" FullMatch="True"/>
 
                     <PythonCall Function="setters.ForceUpdateInputTransformNode" Node="#TransformNode"/>
                 </Iterate>
@@ -840,7 +840,7 @@
             <Argument flag="-Channels" dest="ChannelRegEx" default="*"
                       help="Regular expression describing channels to be edited" required="False"/>
             <Argument flag="-Transform" dest="TransformRegEx" default="*"
-                      help="Regular expression describing transform names to remove" required="True"/>
+                      help="Regular expression describing transform names to remove, matched against the whole name: Grid removes Grid only, Grid.* also removes GridX.  * selects every transform." required="True"/>
         </Arguments>
 
         <Iterate VariableName="SectionNode" XPath="Block/Section">
@@ -850,7 +850,7 @@
                 <RequireMatch Attribute="Name" RegEx="#ChannelRegEx"/>
 
                 <Iterate VariableName="TransformNode" XPath="Transform" Validate="False">
-                    <RequireMatch Attribute="Name" RegEx="#TransformRegEx"/>
+                    <RequireMatch Attribute="Name" RegEx="#TransformRegEx" FullMatch="True"/>
 
                     <PythonCall Function="general.RemoveChannelChildNode" Node="#TransformNode"
                                 IgnoreLock="#IgnoreLock"/>
@@ -1096,7 +1096,7 @@
             <Argument flag="-Channels" dest="ChannelRegEx" default="*"
                       help="Regular expression describing channels to be edited" required="False"/>
             <Argument flag="-Transforms" dest="TransformRegEx"
-                      help="Regular expression describing transform names to be edited"
+                      help="Regular expression describing transform names to be edited, matched against the whole name: Grid matches Grid only, Grid.* also matches GridX.  * selects every transform."
                       required="True"/>
         </Arguments>
 
@@ -1107,7 +1107,7 @@
                 <RequireMatch Attribute="Name" RegEx="#ChannelRegEx"/>
 
                 <Iterate VariableName="TransformNode" XPath="Transform" Validate="False">
-                    <RequireMatch Attribute="Name" RegEx="#TransformRegEx"/>
+                    <RequireMatch Attribute="Name" RegEx="#TransformRegEx" FullMatch="True"/>
 
                     <PythonCall Function="setters.SetLocked" Node="#TransformNode"
                                 Locked="#Locked"/>

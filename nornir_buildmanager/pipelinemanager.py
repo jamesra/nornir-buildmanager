@@ -864,7 +864,10 @@ class PipelineManager:
         if RegExStr == '*':
             return
 
-        match = re.match(RegExStr, Attrib)
+        # FullMatch="True" matches the whole attribute: a name pattern "Grid" must not also select "GridX" (Docs RC
+        # round 40, 2026-12-07). Without it the pattern is anchored at the start only (re.match).
+        full_match = PipelineNode.attrib.get("FullMatch", "False").lower() == "true"
+        match = re.fullmatch(RegExStr, Attrib) if full_match else re.match(RegExStr, Attrib)
         if match is None:
             raise PipelineRegExSearchFailed(VolumeElem=VolumeElem, PipelineNode=PipelineNode, regex=RegExStr,
                                             attribValue=Attrib)
