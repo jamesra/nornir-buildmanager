@@ -865,8 +865,21 @@ def Execute(buildArgs=None):
     """Run the nornir-build command line entrypoint.
 
     The argv parser accepts canonical subcommand ordering and legacy test
-    ordering that starts with ``volumepath``.
+    ordering that starts with ``volumepath``. An uncaught exception is logged
+    with its traceback at ERROR (volume and session logs) and re-raised, so
+    stderr and the exit status are unchanged.
     """
+    try:
+        _Execute(buildArgs)
+    except Exception:
+        # With -debug stages are not wrapped, and a fatal traceback used to reach only stderr (Docs RC, 1.7.35).
+        if logging.getLogger().hasHandlers():
+            logging.getLogger(__name__).exception('nornir-build stopped on an uncaught exception')
+        raise
+
+
+def _Execute(buildArgs=None):
+    """Body of :func:`Execute`: dispatch a single pipeline or a ``--then`` chain."""
     # Spend more time on each thread before switching
     # sys.setswitchinterval(500)
 
