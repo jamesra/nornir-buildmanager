@@ -7,6 +7,7 @@ Created on Jul 3, 2012
 import functools
 import logging
 import os
+import shutil
 import zipfile
 import zlib
 
@@ -20,7 +21,6 @@ from nornir_imageregistration import noise_crush
 from nornir_imageregistration.noise_crush import CrushParams
 from nornir_buildmanager.operations import crushlevels
 from nornir_imageregistration.files import *
-import nornir_shared.files
 from nornir_shared.files import RecurseSubdirectoriesGenerator
 import nornir_shared.prettyoutput as prettyoutput
 import xml.dom.minidom
@@ -105,14 +105,62 @@ def _file_crc32(path: str, chunk_size: int = 1 << 20) -> int:
     return crc
 
 
+# Each zip member's comment records the source's st_mtime_ns when it was zipped: the stat manifest. Member comments
+# live in the zip's central directory, so they travel with the zip (written to a temporary file, then swapped in) and
+# cannot fall out of step with it as a sidecar could, and they have no total size limit (the archive comment is capped
+# at 64 KiB, which a 2600-member group would pass). Member data and local headers are unchanged.
+_STAT_MANIFEST_PREFIX = b'mtime_ns='
+
+
+def _manifest_mtime_ns(info: zipfile.ZipInfo) -> int | None:
+    """Return the source mtime_ns recorded in a member's comment, or None when the member has none."""
+    if not info.comment.startswith(_STAT_MANIFEST_PREFIX):
+        return None
+    try:
+        return int(info.comment[len(_STAT_MANIFEST_PREFIX):])
+    except ValueError:
+        return None
+
+
+def _manifest_comment(mtime_ns: int) -> bytes:
+    """Member comment that records the source's mtime_ns."""
+    return _STAT_MANIFEST_PREFIX + str(mtime_ns).encode('ascii')
+
+
+def _refresh_stat_manifest(zip_fullpath: str, mtime_ns_by_name: dict[str, int]) -> None:
+    """Record the sources' current mtime_ns in the zip's member comments, leaving member bytes as they are.
+
+    The zip is copied to a temporary file, its central directory rewritten there, and the copy swapped in, so a
+    reader never sees a half-written zip.
+    """
+    tmp_path = zip_fullpath + '.tmp'
+    try:
+        shutil.copyfile(zip_fullpath, tmp_path)
+        with zipfile.ZipFile(tmp_path, 'a') as archive:
+            for info in archive.infolist():
+                info.comment = _manifest_comment(mtime_ns_by_name[_normalize_zip_member_name(info.filename)])
+            archive.comment = archive.comment  # marks the archive modified, so close() writes the central directory
+        os.replace(tmp_path, zip_fullpath)
+    except Exception:
+        if os.path.isfile(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
+
+
 def _stos_group_zip_is_fresh(zip_fullpath: str, members: list[tuple[str, str]]) -> bool:
-    """True when the zip holds exactly *members*, with the same bytes, and no source is newer than it.
+    """True when the zip holds exactly *members* with their current bytes.
 
     Comparing times alone missed a restore: .stos files brought back from a backup are older than the zip, so the
-    zip kept serving the registration they replaced (Docs RC, 2026-12-06). So the member names, then each member's
-    size and CRC32 (both stored in the zip) must match the current files. Sizes are checked first because they need
-    no read; the CRC32 check reads every source once. Each pass runs on a bounded thread pool, because the groups
-    live on the NAS, where every stat and open is a round trip.
+    zip kept serving the registration they replaced (Docs RC, 2026-12-06). So the member names must match, then each
+    source is stat'ed: its size must equal the member's, and its st_mtime_ns must equal the one the zip recorded for
+    it (see ``_STAT_MANIFEST_PREFIX``). A restore changes the mtime, so it is caught. Only a member whose mtime differs,
+    or that has no record (a zip written by older code), has its source read to compare CRC32s. When those all match,
+    the record is updated in place of a rewrite (``_refresh_stat_manifest``), so the next check reads no source.
+    So an unchanged group costs one stat per member and no reads. Each pass runs on a bounded thread pool, because
+    the groups live on the NAS, where every stat and open is a round trip.
     """
     if not members or not os.path.isfile(zip_fullpath):
         return False
@@ -130,18 +178,38 @@ def _stos_group_zip_is_fresh(zip_fullpath: str, members: list[tuple[str, str]]) 
 
     names = list(actual)
     sources = [expected[name] for name in names]
-    zip_mtime_ns = nornir_shared.files.file_mtime_ns(zip_fullpath)
     try:
         with nornir_pools.InstrumentedThreadPoolExecutor('vikingxml-zip-fresh',
                                                          max_workers=min(link_prefetch.DEFAULT_MAX_WORKERS, len(names)),
                                                          thread_name_prefix='vikingxml-zip-fresh') as pool:
+            mtime_ns_by_name: dict[str, int] = {}
+            to_crc: list[str] = []
             for name, stats in zip(names, pool.map(os.stat, sources)):
-                if (nornir_shared.files.is_significantly_newer(stats.st_mtime_ns, zip_mtime_ns)
-                        or stats.st_size != actual[name].file_size):
+                if stats.st_size != actual[name].file_size:
                     return False
-            return all(crc == actual[name].CRC for name, crc in zip(names, pool.map(_file_crc32, sources)))
+                mtime_ns_by_name[name] = stats.st_mtime_ns
+                if _manifest_mtime_ns(actual[name]) != stats.st_mtime_ns:
+                    to_crc.append(name)
+            if not to_crc:
+                return True
+            crcs = pool.map(_file_crc32, [expected[name] for name in to_crc])
+            if not all(crc == actual[name].CRC for name, crc in zip(to_crc, crcs)):
+                return False
+        _refresh_stat_manifest(zip_fullpath, mtime_ns_by_name)
+        return True
     except OSError:
         return False
+
+
+def _write_zip_member(archive: zipfile.ZipFile, source: str, arcname: str) -> None:
+    """Add *source* as *arcname*, as ``ZipFile.write`` does, recording its mtime_ns in the member's comment."""
+    mtime_ns = os.stat(source).st_mtime_ns
+    info = zipfile.ZipInfo.from_file(source, arcname)
+    info.compress_type = archive.compression
+    info.compress_level = archive.compresslevel
+    info.comment = _manifest_comment(mtime_ns)
+    with open(source, 'rb') as src, archive.open(info, 'w') as dest:
+        shutil.copyfileobj(src, dest, 1024 * 8)
 
 
 def _write_stos_group_zip(block_node, stos_group, pending: list[tuple]) -> str | None:
@@ -167,7 +235,7 @@ def _write_stos_group_zip(block_node, stos_group, pending: list[tuple]) -> str |
     try:
         with zipfile.ZipFile(tmp_path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for source, arcname in members:
-                archive.write(source, arcname=arcname)
+                _write_zip_member(archive, source, arcname)
         os.replace(tmp_path, zip_fullpath)
     except Exception:
         if os.path.isfile(tmp_path):

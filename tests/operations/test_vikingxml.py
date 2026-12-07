@@ -249,27 +249,109 @@ def test_parse_stos_skips_zip_rewrite_when_fresh() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def test_parse_stos_keeps_zip_when_source_newer_within_smb_skew() -> None:
-    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
-    try:
-        volume = _build_volume_with_stos_groups(['GroupA'], volume_path=temp_dir)
-        block = volume.find('Block')
-        assert block is not None
-        written = _write_pending_stos_files(volume, 'GroupA')
+def test_a_touched_stos_with_the_same_bytes_keeps_the_members_and_is_read_once(tmp_path,
+                                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    """A source whose mtime moved but whose bytes did not is CRC-checked once; its new mtime is then recorded."""
+    volume = _build_volume_with_stos_groups(['GroupA'], volume_path=str(tmp_path))
+    block = volume.find('Block')
+    assert block is not None
+    (stos_path,) = _write_pending_stos_files(volume, 'GroupA')
+    vikingxml.ParseStos(volume, ETree.Element('Volume', {'num_stos': '0'}), 'TestMap', 'GroupA')
+    zip_path = os.path.join(block.FullPath, 'GroupA.zip')
+    members_before = _zip_raw_members(zip_path)
 
-        output = ETree.Element('Volume', {'num_stos': '0'})
-        vikingxml.ParseStos(volume, output, 'TestMap', 'GroupA')
-        zip_path = os.path.join(block.FullPath, 'GroupA.zip')
-        first_mtime = os.path.getmtime(zip_path)
+    touched = os.path.getmtime(stos_path) + 1.0
+    os.utime(stos_path, (touched, touched))
+    opens = _count_stos_opens(monkeypatch)
+    vikingxml.ParseStos(volume, ETree.Element('Volume', {'num_stos': '0'}), 'TestMap', 'GroupA')
+    assert opens == [stos_path], 'only the touched member is read, once'
+    assert _zip_raw_members(zip_path) == members_before, 'member headers and data are unchanged'
 
-        skewed = first_mtime + 1.0
-        os.utime(written[0], (skewed, skewed))
+    opens.clear()
+    vikingxml.ParseStos(volume, ETree.Element('Volume', {'num_stos': '0'}), 'TestMap', 'GroupA')
+    assert opens == [], 'the new mtime was recorded'
 
-        output2 = ETree.Element('Volume', {'num_stos': '0'})
-        vikingxml.ParseStos(volume, output2, 'TestMap', 'GroupA')
-        assert os.path.getmtime(zip_path) == first_mtime
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+
+def _count_stos_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every open() of a .stos file from here on; return the (live) list of opened paths."""
+    opened: list[str] = []
+    real_open = open
+
+    def counting_open(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file).endswith('.stos'):
+            opened.append(os.fspath(file))
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr('builtins.open', counting_open)
+    return opened
+
+
+def _zip_raw_members(zip_path: str) -> bytes:
+    """The zip's bytes before its central directory: every member's local header and data."""
+    with zipfile.ZipFile(zip_path) as archive:
+        start_dir = archive.start_dir
+    with open(zip_path, 'rb') as handle:
+        return handle.read(start_dir)
+
+
+def test_an_unchanged_export_reads_no_stos(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A re-run with nothing changed only stats the sources (James, q001013 'stat-manifest')."""
+    volume = _build_volume_with_stos_groups(['GroupA', 'GroupB'], volume_path=str(tmp_path))
+    for name in ('GroupA', 'GroupB'):
+        _write_pending_stos_files(volume, name)
+    vikingxml.ParseStos(volume, ETree.Element('Volume', {'num_stos': '0'}), 'TestMap', ['GroupA', 'GroupB'])
+
+    opens = _count_stos_opens(monkeypatch)
+    vikingxml.ParseStos(volume, ETree.Element('Volume', {'num_stos': '0'}), 'TestMap', ['GroupA', 'GroupB'])
+    assert opens == []
+
+
+def test_the_zip_members_are_the_bytes_zipfile_write_makes(tmp_path) -> None:
+    """The stat manifest only adds member comments to the central directory; headers and data are as before."""
+    sources = []
+    for name in ('a.stos', 'b.stos'):
+        path = tmp_path / name
+        path.write_text(f'stos:{name}\n' * 50, encoding='utf-8')
+        sources.append((str(path), name))
+    plain = str(tmp_path / 'plain.zip')
+    with zipfile.ZipFile(plain, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for path, name in sources:
+            archive.write(path, arcname=name)
+    with_manifest = str(tmp_path / 'manifest.zip')
+    with zipfile.ZipFile(with_manifest, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for path, name in sources:
+            vikingxml._write_zip_member(archive, path, name)
+
+    assert _zip_raw_members(with_manifest) == _zip_raw_members(plain)
+    with zipfile.ZipFile(with_manifest) as archive:
+        for (path, _name), info in zip(sources, archive.infolist()):
+            assert info.comment == b'mtime_ns=%d' % os.stat(path).st_mtime_ns
+
+
+def test_a_zip_without_a_manifest_is_crc_checked_once_then_gets_one(tmp_path,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """A zip written by older code (no member comments) falls back to the CRC check once."""
+    sources = []
+    for name in ('a.stos', 'b.stos'):
+        path = tmp_path / name
+        path.write_text(f'stos:{name}\n', encoding='utf-8')
+        sources.append((str(path), name))
+    zip_path = str(tmp_path / 'G.zip')
+    with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+        for path, name in sources:
+            archive.write(path, arcname=name)
+    members_before = _zip_raw_members(zip_path)
+
+    opens = _count_stos_opens(monkeypatch)
+    assert vikingxml._stos_group_zip_is_fresh(zip_path, sources)
+    assert sorted(opens) == sorted(path for path, _name in sources)
+    assert _zip_raw_members(zip_path) == members_before
+    with zipfile.ZipFile(zip_path) as archive:
+        assert all(info.comment.startswith(b'mtime_ns=') for info in archive.infolist())
+
+    opens.clear()
+    assert vikingxml._stos_group_zip_is_fresh(zip_path, sources)
+    assert opens == []
 
 
 def test_parse_stos_rewrites_zip_when_stale() -> None:
