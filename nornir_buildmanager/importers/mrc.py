@@ -1020,16 +1020,17 @@ class MRCFile:
 
     @property
     def bytes_per_pixel(self) -> int:
+        """Bytes per pixel of the stack's mode (IMOD mrc_format.txt); always the itemsize of ``pixel_dtype``."""
         if self.img_pixel_mode == 0:
             return 1
         elif self.img_pixel_mode == 1:
             return 2
         elif self.img_pixel_mode == 2:
-            return 2
+            return 4  # float32 (was 2: wrong expected size and frame offsets for float stacks, Docs RC round 38)
         elif self.img_pixel_mode == 3:
             return 4
         elif self.img_pixel_mode == 4:
-            return 4
+            return 8  # complex of two float32 (was 4)
         elif self.img_pixel_mode == 6:
             return 2
         elif self.img_pixel_mode == 16:
@@ -1051,7 +1052,7 @@ class MRCFile:
         elif self.img_pixel_mode == 3:
             dtype = numpy.dtype([('real', numpy.uint16), ('i', numpy.uint16)])
         elif self.img_pixel_mode == 4:
-            dtype = numpy.complex128
+            dtype = numpy.complex64  # two float32 (complex128 read 16 bytes per pixel)
         elif self.img_pixel_mode == 6:
             dtype = numpy.uint16
         elif self.img_pixel_mode == 16:
