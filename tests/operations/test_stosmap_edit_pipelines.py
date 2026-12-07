@@ -16,6 +16,7 @@ import pytest
 from nornir_buildmanager import build
 from nornir_buildmanager.volumemanager import (
     BlockNode,
+    SectionNode,
     VolumeManager,
     XContainerElementWrapper,
 )
@@ -27,6 +28,8 @@ def volume_dir() -> Iterator[str]:
     path = os.path.join(base, 'vol')
     volume = cast(XContainerElementWrapper, VolumeManager.Load(path, Create=True))
     _, block = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
+    for number in (304, 306, 307):  # AddToStosMap refuses sections the block does not have
+        block.UpdateOrAddChildByAttrib(SectionNode.Create(number), 'Number')
     stos_map = block.GetOrCreateStosMap('StosMap')
     stos_map.AddMapping(304, 306)
     VolumeManager.Save(volume)

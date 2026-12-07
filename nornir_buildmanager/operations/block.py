@@ -27,6 +27,7 @@ import nornir_buildmanager.operations.helpers.mosaicvolume as mosaicvolume
 import nornir_buildmanager.operations.helpers.stosgroupvolume as stosgroupvolume
 import nornir_buildmanager.operations.stosgroup_workers as stosgroup_workers
 from nornir_buildmanager.operations import stos_brute_pairs
+from nornir_buildmanager.operations.stosmap import format_cycle
 from nornir_buildmanager.operations.pixel_spacing_overrides import (
     PixelSpacingOverride, PixelSpacingOverrides, load_pixel_spacing_overrides)
 from nornir_buildmanager.operations.stos_scan import (
@@ -2482,6 +2483,10 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
                                                                                              InputStosMapNode.CenterSection))
     (NewStosMap, OutputStosMapNode) = block_node.UpdateOrAddChildByAttrib(OutputStosMapNode)  # type: ignore[union-attr]
 
+    # A cycle leaves its sections with no path to the center; fail before changing anything (Docs RC, 2026-12-06).
+    _require_no_stos_map_cycle(InputStosMapNode)
+    _require_no_stos_map_cycle(OutputStosMapNode)
+
     if OutputStosMapNode.CenterSection != InputStosMapNode.CenterSection:
         OutputStosMapNode.CenterSection = InputStosMapNode.CenterSection
         yield block_node
@@ -2611,7 +2616,19 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
             if total_mapped:
                 report_stos_work_progress(chain_track_id, completed_mapped, total_mapped, chain_label, depth=0)
 
+    _require_no_stos_map_cycle(OutputStosMapNode)
     yield block_node
+
+
+def _require_no_stos_map_cycle(stos_map_node: nornir_buildmanager.volumemanager.StosMapNode) -> None:
+    """Raise NornirUserException naming the cycle when ``stos_map_node`` has one."""
+    cycle = stos_map_node.FindCycle()
+    if cycle is None:
+        return
+    raise NornirUserException(
+        f"Stos map {stos_map_node.Name} has a cycle ({format_cycle(cycle)}, each section registered onto the one "
+        "before it), so those sections cannot reach the center. Remove one of its mappings with RemoveFromStosMap "
+        "and run again.")
 
 
 @dataclass(frozen=True, slots=True)

@@ -58,8 +58,30 @@ def _require_stos_map(BlockNode: nornir_buildmanager.volumemanager.BlockNode,
     return StosMap
 
 
+def format_cycle(cycle: list[int]) -> str:
+    """Return a cycle from :meth:`StosMapNode.FindCycle` as "694 <- 695 <- 696 <- 694"."""
+    return ' <- '.join(str(section) for section in cycle)
+
+
 def AddMapping(BlockNode: nornir_buildmanager.volumemanager.BlockNode, StosMapName: str, ControlSection: int, MappedSection: int, **kwargs):
+    """Add MappedSection -> ControlSection to the stos map.
+
+    Refuses a section the block does not have, and a mapping that would make a cycle (no section in a cycle can
+    reach the center). Docs RC (2026-12-06): both were added silently.
+    """
     StosMap = _require_stos_map(BlockNode, StosMapName)
+
+    for role, number in (('Control', ControlSection), ('Mapped', MappedSection)):
+        if BlockNode.GetSection(number) is None:
+            raise NornirUserException(f"{role} section {number} does not exist in block {BlockNode.Name}; "
+                                      f"not added to stos map {StosMapName}")
+
+    cycle = StosMap.FindCycle((ControlSection, MappedSection))
+    if cycle is not None:
+        raise NornirUserException(
+            f"Mapping {MappedSection} -> {ControlSection} would make a cycle in stos map {StosMapName} "
+            f"({format_cycle(cycle)}, each section registered onto the one before it); not added. "
+            "Remove the opposite mapping with RemoveFromStosMap first.")
 
     StosMap.AddMapping(ControlSection, MappedSection)
 

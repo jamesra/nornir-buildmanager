@@ -66,6 +66,47 @@ class StosMapNode(XElementWrapper):
 
         return MappedToControlCandidateList
 
+    def FindCycle(self, additional_mapping: tuple[int, int] | None = None) -> list[int] | None:
+        """Return a cycle in the map, or None. A cycle means no section in it can reach the center.
+
+        Each mapping registers a mapped section onto its control, so the result is a list of sections from a control
+        to a section mapped onto it, and so on, ending where it started: [694, 695, 696, 694] reads
+        694 <- 695 <- 696 <- 694. ``additional_mapping`` is a (control, mapped) pair checked as if it were already
+        in the map, so a caller can test a mapping before adding it.
+        """
+        mapped_by_control: dict[int, set[int]] = {}
+        for mapping_node in self.Mappings:
+            if mapping_node.Control is not None:
+                mapped_by_control.setdefault(mapping_node.Control, set()).update(mapping_node.Mapped)
+        if additional_mapping is not None:
+            control, mapped = additional_mapping
+            mapped_by_control.setdefault(control, set()).add(mapped)
+
+        # Iterative depth-first search; registration chains are hundreds of sections long.
+        done: set[int] = set()
+        for start in sorted(mapped_by_control):
+            if start in done:
+                continue
+            path: list[int] = [start]
+            on_path: set[int] = {start}
+            pending: list[list[int]] = [sorted(mapped_by_control.get(start, ()), reverse=True)]
+            while path:
+                if not pending[-1]:
+                    finished = path.pop()
+                    on_path.discard(finished)
+                    done.add(finished)
+                    pending.pop()
+                    continue
+                section = pending[-1].pop()
+                if section in on_path:
+                    return path[path.index(section):] + [section]
+                if section in done:
+                    continue
+                path.append(section)
+                on_path.add(section)
+                pending.append(sorted(mapped_by_control.get(section, ()), reverse=True))
+        return None
+
     def GetMappingsForControl(self, Control: int) -> Generator[MappingNode]:
         return self.findall(f"Mapping[@Control='{Control}']")  # type: ignore[return-value]
 
