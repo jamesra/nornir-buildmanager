@@ -15,6 +15,10 @@
 #   Histogram, AdjustContrast   not run; the import stores the code histogram and display range
 #   Assemble         -Filters Quantized
 #   AdjustAssembledContrast     Quantized assembled images -> Leveled assembled images, same -Downsample levels
+#   BuildTilePyramids           Quantized tile level 32, before CreateVikingXML: TEMAlign's registered Assemble
+#                    -Downsample 32 reads it. Assemble builds only the tile level of its finest -Downsample (16) and
+#                    shrinks the assembled image for 32, so without this step TEMAlign added level 032 and the next
+#                    Mosaic.VikingXML listed it. Legacy Leveled has every level (AdjustContrast builds the pyramid).
 #   Prune            -DefaultThreshold 400 instead of 10.0 (James, 2026-11-16). Crushed scores are in noise steps
 #                    (level-1 codes, one per noise step, whatever level is scored; PruneObj.CrushedScoreUnits,
 #                    Level1NoiseSteps since 2026-12-03), not the legacy 8-bit scale. On 7 RC3
@@ -69,4 +73,5 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   --then AdjustAssembledContrast -InputFilter Quantized -OutputFilter Leveled -Downsample 16,32 -Channels TEM \
   --then AssembleTiles -Filters Quantized -Transform Grid -Channels TEM -Shape 512,512 \
   --then MosaicReport -PruneFilter Quantized -ContrastFilter Quantized -AssembleFilter Leveled -AssembleDownsample 16 -Output MosaicReport \
+  --then BuildTilePyramids -Channels TEM -Filters Quantized -Downsample 32 \
   --then CreateVikingXML -OutputFile Mosaic

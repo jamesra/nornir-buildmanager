@@ -62,6 +62,7 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   --then SelectBestRegistrationChain -StosGroup StosBrute -Downsample 64 -InputStosMap PotentialRegistrationChain -OutputStosMap FinalStosMap \
   --then RefineSectionAlignment -InputGroup StosBrute -InputDownsample 64 -OutputGroup Grid -OutputDownsample 32 -Filters Leveled \
   --then AssembleStosOverlays -StosGroup Grid -Downsample 32 -StosMap FinalStosMap \
+  --then CreateVikingXML -StosGroup Grid32 -StosMap FinalStosMap -OutputFile Grid32 \
   --then RefineSectionAlignment -InputGroup Grid -InputDownsample 32 -OutputGroup Grid -OutputDownsample 16 -Filters Leveled \
   --then SliceToVolume -Downsample 16 -InputGroup Grid -OutputGroup SliceToVolume -NoLinearBlend \
   --then ScaleVolumeTransforms -InputGroup SliceToVolume -InputDownsample 16 -OutputDownsample 1 \
@@ -69,7 +70,6 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   --then MosaicToVolume -InputTransform Grid -OutputTransform ChannelToVolume -Channels '(?!Registered)' \
   --then Assemble -Channels '(?!Registered)' -Filters '^(Leveled|Quantized)$' -Downsample 32 -NoInterlace -Transform ChannelToVolume -ChannelPrefix Registered_ \
   --then AdjustAssembledContrast -Channels Registered -InputFilter Quantized -OutputFilter Leveled -Downsample 32 \
-  --then CreateVikingXML -StosGroup Grid32 -StosMap FinalStosMap -OutputFile Grid32 \
   --then CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolume1 -StosGroup SliceToVolumeLinear1 -StosMap SliceToVolume \
   --then MosaicReport -PruneFilter Raw8 -ContrastFilter Raw8 -AssembleFilter Leveled -AssembleDownsample 32 -Output VolumeReport \
   --then ExportImages -Channels Registered -Filters Leveled -Downsample 32 -Output "$VOLUME_DIR/Registered"

@@ -10,6 +10,8 @@ title RefineSectionAlignment
 nornir-build %1 RefineSectionAlignment -InputGroup StosBrute -InputDownsample 64 -OutputGroup Grid -OutputDownsample 32 -Filters Leveled
 title AssembleStosOverlays
 nornir-build %1 AssembleStosOverlays -StosGroup Grid -Downsample 32 -StosMap FinalStosMap
+title CreateVikingXML
+nornir-build %1 CreateVikingXML -StosGroup Grid32 -StosMap FinalStosMap -OutputFile Grid32
 title RefineSectionAlignment
 nornir-build %1 RefineSectionAlignment -InputGroup Grid -InputDownsample 32 -OutputGroup Grid -OutputDownsample 16 -Filters Leveled
 title SliceToVolume
@@ -24,8 +26,6 @@ title Assemble
 nornir-build %1 Assemble -Channels (?!Registered) -Filters "^(Leveled|Quantized)$" -Downsample 32 -NoInterlace -Transform ChannelToVolume -ChannelPrefix Registered_
 title AdjustAssembledContrast
 nornir-build %1 AdjustAssembledContrast -Channels Registered -InputFilter Quantized -OutputFilter Leveled -Downsample 32
-title CreateVikingXML
-nornir-build %1 CreateVikingXML -StosGroup Grid32 -StosMap FinalStosMap -OutputFile Grid32
 title CreateVikingXML
 nornir-build %1 CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolume1 -StosGroup SliceToVolumeLinear1 -StosMap SliceToVolume
 title MosaicReport

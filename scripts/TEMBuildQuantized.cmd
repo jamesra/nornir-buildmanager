@@ -10,5 +10,7 @@ title MosaicReport
 nornir-build %1 MosaicReport -PruneFilter Quantized -ContrastFilter Quantized -AssembleFilter Leveled -AssembleDownsample 16 -Output MosaicReport
 title AssembleTiles
 nornir-build %1 AssembleTiles -Filters Quantized -Transform Grid -Channels TEM -Shape 512,512
+title BuildTilePyramids
+nornir-build %1 BuildTilePyramids -Channels TEM -Filters Quantized -Downsample 32
 title CreateVikingXML
 nornir-build %1 CreateVikingXML -OutputFile Mosaic
