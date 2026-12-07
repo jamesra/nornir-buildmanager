@@ -1097,7 +1097,7 @@ class PipelineManager:
 
         if stageFunc is None:
             errorStr = "Stage implementation not found: " + str(PipelineModule) + "." + str(PipelineFunction)
-            PipelineManager.logger.error(errorStr + ElementTree.tostring(PipelineNode, encoding='unicode'))
+            PipelineManager.logger.error(errorStr + "\n" + ElementTree.tostring(PipelineNode, encoding='unicode'))
             raise PipelineError(VolumeElem=VolumeElem, PipelineNode=PipelineNode, message=errorStr)
         else:
             stage_label = f"{PipelineModule}.{PipelineFunction}"
