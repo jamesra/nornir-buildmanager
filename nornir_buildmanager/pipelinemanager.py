@@ -336,6 +336,8 @@ class PipelineManager:
     _help: str | None = None
     _epilog: str | None = None
     _last_meta_path: str | None = None  # last "Meta" path published to the dashboard
+    # Select nodes marked Required="Any" -> [node, matched anywhere, existing names seen where it missed]
+    _any_required_selects: dict[int, list[Any]]
 
     def __init__(self, pipelinesRoot: ElementTree.ElementTree, pipelineData):
         self.VolumeTree = None
@@ -347,6 +349,7 @@ class PipelineManager:
         self._VolumePath: str | None = None
         self._iterate_depth: int = 0
         self._last_meta_path: str | None = None
+        self._any_required_selects = {}
 
         self._description = pipelineData.attrib['Description'] if 'Description' in pipelineData.attrib else None
         self._help = pipelineData.attrib['Help'] if 'Help' in pipelineData.attrib else None
@@ -638,8 +641,10 @@ class PipelineManager:
             prettyoutput.Log(
                 f"NO-DELETE: {self._PipelineName} does not delete volume inputs")
         _no_delete_mod.set_no_delete(no_delete)
+        self._any_required_selects = {}
         try:
             self.ExecuteChildPipelines(ArgSet, self.VolumeTree, PipelineElement)
+            self._RaiseIfAnyRequiredSelectNeverMatched()
         finally:
             PipelineManager._FlushThrottledSaves()
             _no_delete_mod.set_no_delete(False)
@@ -894,18 +899,59 @@ class PipelineManager:
                 f"Select {variable} XPath {error.xpath}, searched {searched}")
 
     @staticmethod
+    def _existing_names(root, xpath: str) -> tuple[str, list[str]] | None:
+        """For an XPath of the form ``Tag[@Name='x']``, return (Tag, names of the Tag children of *root*), else None."""
+        match = re.fullmatch(r"(\w+)\[@Name='[^']*'\]", xpath)
+        if match is None or root is None:
+            return None
+        tag = match.group(1)
+        return tag, sorted(str(child.attrib.get('Name')) for child in root.findall(tag))
+
+    @staticmethod
     def _existing_names_hint(root, xpath: str) -> str:
         """For an XPath of the form ``Tag[@Name='x']``, return ". Existing Tag: a, b" listing the names under *root*.
 
         A mistyped group or map name then shows what the user could have meant (Docs RC, 2026-12-06).
         Returns "" for any other XPath.
         """
-        match = re.fullmatch(r"(\w+)\[@Name='[^']*'\]", xpath)
-        if match is None or root is None:
+        existing = PipelineManager._existing_names(root, xpath)
+        if existing is None:
             return ""
-        tag = match.group(1)
-        names = sorted(str(child.attrib.get('Name')) for child in root.findall(tag))
+        (tag, names) = existing
         return f". Existing {tag}: {', '.join(names) if names else 'none'}"
+
+    def _track_any_required_select(self, PipelineNode, xpath: str, root, matched: bool) -> None:
+        """Record one search of a ``Required="Any"`` Select: whether it matched, else the names it could have matched.
+
+        Uses the volume elements already in memory; no files are read.
+        """
+        tracker = self.__dict__.setdefault('_any_required_selects', {})
+        entry = tracker.setdefault(id(PipelineNode), [PipelineNode, False, xpath, None, set()])
+        if matched:
+            entry[1] = True
+            return
+        existing = PipelineManager._existing_names(root, xpath)
+        if existing is not None:
+            entry[3] = existing[0]
+            entry[4].update(existing[1])
+
+    def _RaiseIfAnyRequiredSelectNeverMatched(self) -> None:
+        """Stop with an error when a ``Required="Any"`` Select was searched but matched nowhere in the whole run.
+
+        Such a Select may miss in some sections (TEMBuildLegacy skips crushed sections), but missing in every section
+        means the pipeline did nothing. Docs RC round 37 (2026-12-07): TEMBuildLegacy on an ImportMRC -NoCrush volume
+        (Raw16 tiles) skipped every section and exited 0.
+        """
+        for (node, matched, xpath, tag, names) in self.__dict__.get('_any_required_selects', {}).values():
+            if matched:
+                continue
+            variable = node.attrib.get('VariableName', '')
+            hint = f". Existing {tag}: {', '.join(sorted(names)) if names else 'none'}" if tag else ""
+            message = (f"Select {variable} matched nothing in any section: XPath {xpath}{hint}. "
+                       f"Check the filter or transform name this pipeline was given.")
+            PipelineManager.logger.error(message)
+            prettyoutput.LogErr(message)
+            raise NornirRethrownException() from PipelineError(PipelineNode=node, message=message)
 
     def ProcessSelectNode(self, ArgSet, VolumeElem: XElementWrapper, PipelineNode):
 
@@ -913,14 +959,19 @@ class PipelineManager:
 
         RootForSearch = PipelineManager.GetSearchRoot(VolumeElem, PipelineNode, ArgSet)
 
+        required = PipelineNode.attrib.get('Required', 'False').lower()
         SelectedVolumeElem = None
         while SelectedVolumeElem is None:
 
             SelectedVolumeElem = RootForSearch.find(xpath)
             if SelectedVolumeElem is None:
+                # Required="Any": a miss skips the rest of this step, but a run where it never matched fails at
+                # the end (_RaiseIfAnyRequiredSelectNeverMatched).
+                if required == 'any':
+                    self._track_any_required_select(PipelineNode, xpath, RootForSearch, matched=False)
                 # Required="True": no match is an error that stops the pipeline (non-zero exit), not a silent
                 # skip. RC1 2026-11-21: AlignSections' StosMap Select missed, StosBruteAll never ran, exit 0.
-                if PipelineNode.attrib.get('Required', 'False').lower() in ('true', '1', 'y', 'yes'):
+                if required in ('true', '1', 'y', 'yes'):
                     raise PipelineError(VolumeElem=RootForSearch, PipelineNode=PipelineNode,
                                         message=f"Required Select matched nothing: XPath {xpath} under "
                                                 f"{getattr(RootForSearch, 'FullPath', RootForSearch)}"
@@ -957,6 +1008,8 @@ class PipelineManager:
                         SelectedVolumeElem = None
 
         if SelectedVolumeElem is not None:
+            if required == 'any':
+                self._track_any_required_select(PipelineNode, xpath, RootForSearch, matched=True)
             self.AddPipelineNodeVariable(PipelineNode, SelectedVolumeElem, ArgSet)
 
     def ProcessIterateNode(self, ArgSet, VolumeElem: XElementWrapper, PipelineNode):

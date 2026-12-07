@@ -92,3 +92,59 @@ def test_unrequired_select_skips_the_rest_with_a_warning(caplog: pytest.LogCaptu
     assert "XPath StosMap[@Name='Missing']" in warnings[0]
     assert "StosMapNodeObj" in warnings[0]
     assert "searched Block" in warnings[0]
+
+
+def _sections_pipeline() -> ElementTree.Element:
+    """Prune's shape: iterate sections, Select the input filter with Required="Any", then a stage call."""
+    pipeline = ElementTree.Element('Pipeline', Name='Prune')
+    iterate = ElementTree.SubElement(pipeline, 'Iterate', VariableName='section_node', XPath='Section')
+    ElementTree.SubElement(iterate, 'Select', VariableName='FilterNode', XPath="Filter[@Name='Raw8']",
+                           Required='Any')
+    ElementTree.SubElement(iterate, 'PythonCall', Function='pruneobj.PruneObj.CalculatePruneScores')
+    return pipeline
+
+
+def _block(*section_filters: str) -> ElementTree.Element:
+    block = ElementTree.Element('Block')
+    for number, filter_name in enumerate(section_filters, start=1):
+        section = ElementTree.SubElement(block, 'Section', Number=str(number))
+        ElementTree.SubElement(section, 'Filter', Name=filter_name)
+    return block
+
+
+def _run_sections(block: ElementTree.Element) -> mock.Mock:
+    """Run _sections_pipeline over *block* as Execute does: children, then the Required="Any" check."""
+    manager = _manager()
+    manager.PipelineName = 'Prune'
+    args = _arg_set()
+    args.Variables = {}
+    with mock.patch.object(PipelineManager, 'ProcessPythonCall') as call, \
+            mock.patch.object(PipelineManager, 'AddPipelineNodeVariable'), \
+            mock.patch.object(PipelineManager, 'RemovePipelineNodeVariable'), \
+            mock.patch.object(PipelineManager, 'ProcessIterateNode',
+                              lambda self, a, v, node: [self.ExecuteChildPipelines(a, s, node)
+                                                        for s in v.findall(node.attrib['XPath'])]):
+        manager.ExecuteChildPipelines(args, block, _sections_pipeline())
+        manager._RaiseIfAnyRequiredSelectNeverMatched()
+    return call
+
+
+def test_any_required_select_missing_in_some_sections_skips_them() -> None:
+    """TEMBuildLegacy on a mixed volume: crushed sections are skipped, legacy ones built, no error."""
+    call = _run_sections(_block('Quantized', 'Raw8', 'Quantized'))
+    assert call.call_count == 1
+
+
+def test_any_required_select_missing_in_every_section_is_an_error() -> None:
+    """Docs RC round 37: TEMBuildLegacy on Raw16 (ImportMRC -NoCrush) tiles skipped every section and exited 0."""
+    with pytest.raises(NornirRethrownException) as err:
+        _run_sections(_block('Raw16', 'Raw16'))
+    message = err.value.__cause__.message
+    assert "XPath Filter[@Name='Raw8']" in message
+    assert "Existing Filter: Raw16" in message
+
+
+def test_any_required_select_never_searched_is_not_an_error() -> None:
+    """-Sections excluding every section: the Select was never searched, so nothing is reported."""
+    call = _run_sections(ElementTree.Element('Block'))
+    call.assert_not_called()

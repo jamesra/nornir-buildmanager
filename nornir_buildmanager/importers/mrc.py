@@ -73,6 +73,7 @@ def Import(VolumeElement: VolumeNode, ImportPath: str, extension: str | None = N
     selected_paths = shared.SelectOneFilePerSection(found_paths)
     # Renamed before the prefetcher starts reading, so every MRC in a renamed folder is read from its new path.
     selected_paths = serialem_utils.GetPathsWithoutSpaces(selected_paths)
+    written_filters: set[str] = set()
     # Copy the next MRCs to local disk while the current one exports (source_staging); pixel reads use the copy.
     with source_staging.SourcePrefetcher(selected_paths, validate=MRCFile.HealthProblem,
                                          already_done=lambda p: _SectionTilesExported(VolumeElement.FullPath, p)) as staging:
@@ -95,11 +96,33 @@ def Import(VolumeElement: VolumeNode, ImportPath: str, extension: str | None = N
                                               CrushK=CrushK,
                                               CropTo=CropTo,
                                               read_path=lambda p=file_fullpath: staging.acquire(p),
+                                              written_filters=written_filters,
                                               )
             finally:
                 staging.release(file_fullpath)
 
     nornir_pools.ReleaseStagePools()
+    for line in BuildScriptSummary(written_filters):
+        prettyoutput.Log(line)
+
+
+def BuildScriptSummary(filter_names: set[str]) -> list[str]:
+    """Lines naming the TEM build script that reads each tile filter the import wrote.
+
+    TEMBuild (TEMBuildQuantized) reads Quantized and TEMBuildLegacy reads Raw8; no TEM script reads Raw16, the filter
+    of a 16-bit -NoCrush import (Docs RC round 37: TEMBuildLegacy skipped every such section).
+    """
+    lines: list[str] = []
+    for name in sorted(filter_names):
+        if name == shared.CRUSHED_FILTER_NAME:
+            lines.append(f"Tiles in {name}: build with TEMBuild.")
+        elif name == 'Raw8':
+            lines.append(f"Tiles in {name}: build with TEMBuildLegacy.")
+        else:
+            lines.append(f"Tiles in {name}: no TEM build script reads this filter (TEMBuild reads "
+                         f"{shared.CRUSHED_FILTER_NAME}, TEMBuildLegacy reads Raw8). To build with TEMBuild, remove "
+                         f"the {name} filter and import again without -NoCrush.")
+    return lines
 
 
 def _SectionTilesExported(volume_path: str, mrc_fullpath: str) -> bool:
@@ -285,7 +308,8 @@ class MRCImport:
                  NoCrush: bool = False,
                  CrushK: float | None = None,
                  CropTo: int = 0,
-                 read_path: Callable[[], str] | None = None):
+                 read_path: Callable[[], str] | None = None,
+                 written_filters: set[str] | None = None):
         """Import one .mrc file as a section.
 
         Tiles deeper than 8 bits are crushed by default (``nornir_imageregistration.noise_crush``)
@@ -300,6 +324,7 @@ class MRCImport:
         :param read_path: Returns the path to export tiles from, typically a staged local copy of
             ``mrc_fullpath`` (source_staging); called only when tiles are missing. Names, notes, logs,
             caches, freshness checks and the noise sample always use ``mrc_fullpath``.
+        :param written_filters: When given, the name of the filter this section's tiles go to is added to it.
         """
 
         if OutputImageExt is None:
@@ -464,6 +489,8 @@ class MRCImport:
                                                     section_contrast().max, force_recreate=contrast_mismatch)
 
         [added_filter, filterObj] = channelObj.UpdateOrAddChildByAttrib(FilterNode.Create(Name=FilterName), 'Name')
+        if written_filters is not None:
+            written_filters.add(FilterName)
         if added_filter:
             # The channel holds the Filter_Link; saving only the filter left a re-import into a channel whose filter
             # had been deleted with the Quantized files written and no link, so later pipelines skipped the section.

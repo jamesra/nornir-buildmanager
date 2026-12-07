@@ -205,8 +205,9 @@
                             TransformNode="#TransformNode"/>
 
                 <!-- Assign a number to each tile describing if there are interesting 
-                    features to the image -->
-                <Select VariableName="FilterNode" Root="ChannelNode"
+                    features to the image.  Required="Any": sections without the input filter are skipped
+                    (TEMBuildLegacy skips crushed sections), but a run where no section has it fails. -->
+                <Select VariableName="FilterNode" Root="ChannelNode" Required="Any"
                         XPath="Filter[@Name='#InputFilter']"/>
                 <PythonCall Function="pruneobj.PruneObj.CalculatePruneScores"
                             Downsample="#Downsample" OutputFile="PruneScores">
