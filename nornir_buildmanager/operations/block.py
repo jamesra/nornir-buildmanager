@@ -2347,6 +2347,34 @@ def _merge_refine_quality_summary(output_stos_path: str) -> None:
     stos_quality.save_quality_cache(group_folder, cache)
 
 
+def _missing_stos_images_reason(stos_path: str) -> str | None:
+    """Name the images *stos_path* points at that are missing, and the downsample folders that hold them.
+
+    Returns None when the stos cannot be read or both images exist.
+    """
+    try:
+        stos = stosfile.StosFile.Load(stos_path)
+    except (OSError, ValueError, IndexError):
+        return None
+    reasons: list[str] = []
+    for image_path in (stos.ControlImageFullPath, stos.MappedImageFullPath):
+        if not image_path or os.path.isfile(image_path):
+            continue
+        level_dir = os.path.dirname(image_path)
+        images_dir = os.path.dirname(level_dir)
+        name = os.path.basename(image_path)
+        try:
+            levels = sorted(d for d in os.listdir(images_dir)
+                            if d != os.path.basename(level_dir) and os.path.isfile(os.path.join(images_dir, d, name)))
+        except OSError:
+            levels = []
+        if levels:
+            reasons.append(f"{image_path} is missing; {name} exists at downsample {', '.join(levels)}")
+        else:
+            reasons.append(f"{image_path} is missing")
+    return '; '.join(reasons) if reasons else None
+
+
 def ScoreStosGroupQuality(Parameters,
                           stos_map_node: nornir_buildmanager.volumemanager.StosMapNode,
                           group_node: StosGroupNode,
@@ -2377,6 +2405,7 @@ def ScoreStosGroupQuality(Parameters,
     save_meta = False
     scored = 0
     skipped = 0
+    failures: list[tuple[str, str]] = []
 
     paths_to_score: list[tuple[str, TransformNode | None]] = []
     for mapping_node in stos_map_node.Mappings:
@@ -2420,6 +2449,7 @@ def ScoreStosGroupQuality(Parameters,
         except Exception as exc:
             Logger.warn(f"ScoreStosGroupQuality failed for {stos_path}: {exc}")
             prettyoutput.LogErr(f"ScoreStosGroupQuality failed for {stos_path}: {exc}")
+            failures.append((stos_path, str(exc)))
             continue
 
         if computed:
@@ -2442,8 +2472,18 @@ def ScoreStosGroupQuality(Parameters,
                 save_meta = True
 
     stos_quality.save_quality_cache(group_folder, cache)
+    failed_text = f" failed={len(failures)} (first: {failures[0][1]})" if failures else " failed=0"
     prettyoutput.Log(
-        f"ScoreStosGroupQuality: scored={scored} reused={skipped} cache={os.path.join(group_folder, 'stos_quality.json')}")
+        f"ScoreStosGroupQuality: scored={scored} reused={skipped}{failed_text} "
+        f"cache={os.path.join(group_folder, 'stos_quality.json')}")
+
+    if failures and scored == 0 and skipped == 0:
+        # Docs RC 2026-12-06: scoring SliceToVolume1 without downsample-1 images failed every pair and exited 0.
+        first_path, first_error = failures[0]
+        cause = _missing_stos_images_reason(first_path) or first_error
+        raise NornirUserException(
+            f"ScoreStosGroupQuality: none of the {len(failures)} pairs in {group_folder} could be scored. "
+            f"First failure, {first_path}: {cause}")
 
     if save_meta:
         block_node = group_node.FindParent('Block')
