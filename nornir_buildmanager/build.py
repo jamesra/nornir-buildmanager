@@ -518,7 +518,8 @@ def init_computational_library(args: argparse.Namespace):
     show that a GPU run silently fell back to the CPU.
     """
     if args.computational_library == 'detect':
-        if nornir_imageregistration.HasCupy():
+        # A device, not just an importable CuPy: a driverless container has CuPy but no GPU.
+        if nornir_imageregistration.HasCudaDevice():
             args.computational_library = 'cupy'
         else:
             args.computational_library = 'numpy'
