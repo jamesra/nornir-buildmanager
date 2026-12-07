@@ -2578,6 +2578,11 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
 
     MappedToControlCandidateList = InputStosMapNode.MappedToControls()
 
+    # A section dropped from the input map kept its old row, and SliceToVolume later stopped on a pair nothing
+    # registers any more (Docs RC, 2026-12-06).
+    if _remove_rows_of_dropped_sections(OutputStosMapNode, InputStosMapNode, block_node, Logger):  # type: ignore[arg-type]
+        yield block_node
+
     #    for mappingNode in Mappings:
     #        for mappedSection in mappingNode.Mapped:
     #            if mappedSection in MappedToControlCandidateList:
@@ -2689,6 +2694,41 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
 
     _require_no_stos_map_cycle(OutputStosMapNode)
     yield block_node
+
+
+def _pair_has_locked_transform(block_node: BlockNode, mapped: int, control: int) -> bool:
+    """True when any StosGroup of the block holds a locked transform registering ``mapped`` onto ``control``."""
+    for stos_group in block_node.StosGroups:
+        if any(t.Locked for t in stos_group.TransformsForMapping(mapped, control)):
+            return True
+    return False
+
+
+def _remove_rows_of_dropped_sections(output_map: StosMapNode, input_map: StosMapNode, block_node: BlockNode,
+                                     logger: logging.Logger) -> bool:
+    """Remove ``output_map`` rows whose mapped section is no longer mapped in ``input_map``.
+
+    A row whose pair has a locked transform in any StosGroup stays, with a warning. Returns True when a row was
+    removed.
+    """
+    still_mapped = set(input_map.MappedToControls())
+    dropped = sorted((mapped, mapping.Control) for mapping in output_map.Mappings if mapping.Control is not None
+                     for mapped in mapping.Mapped if mapped not in still_mapped)
+    removed: list[str] = []
+    for mapped, control in dropped:
+        if _pair_has_locked_transform(block_node, mapped, control):
+            logger.warning("Keeping %s row %d -> %d although section %d is no longer mapped in %s: its transform "
+                           "is locked", output_map.Name, mapped, control, mapped, input_map.Name)
+            continue
+        output_map.RemoveMapping(control=control, mapped=mapped)
+        removed.append(f"{mapped} -> {control}")
+
+    if removed:
+        message = (f"Removed {len(removed)} {output_map.Name} row(s) whose mapped section is no longer mapped in "
+                   f"{input_map.Name}: {', '.join(removed)}")
+        logger.info(message)
+        prettyoutput.Log(message)
+    return bool(removed)
 
 
 def _require_no_stos_map_cycle(stos_map_node: nornir_buildmanager.volumemanager.StosMapNode) -> None:
