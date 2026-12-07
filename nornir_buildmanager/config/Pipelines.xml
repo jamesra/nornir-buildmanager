@@ -2393,7 +2393,7 @@
     </Pipeline>
 
     <Pipeline Name="SliceToVolume"
-              Help="Created a group of slice-to-volume transforms from a group of slice-to-slice transforms">
+              Help="Creates a group of slice-to-volume transforms from a group of slice-to-slice transforms.  A section's slice-to-volume transform is rebuilt only when its file is missing or its input transforms changed: the settings (-Tolerance, -NoEnrichment, -min_blend, -travel_limit and the other blend options) are not part of that check, so running again into an existing output group with new settings changes nothing.  To rebuild with new settings, remove the output group first (e.g. RemoveStosGroup -StosGroup SliceToVolume -Downsample 16), then run again.">
         <Arguments>
             <Argument flag="-Downsample" dest="StovDownsample" default="16"
                       type="int" help="Downsample level to use for SliceToVolume"
