@@ -133,11 +133,12 @@ def _raise_if_unsupported_section_options(section_number, FlipList, ContrastMap,
         return
 
     reasons = "\n".join(f"  - Section {section_number} {reason}" for reason in unsupported)
+    # History: these options were once ignored without warning, which produced unflipped or unlevelled output that
+    # looked correct.
     raise NornirUserException(
         f"DM4 import cannot honour the options requested for this section:\n{reasons}\n\n"
         f"File: {dm4FileFullPath}\n\n"
-        "These were previously ignored without warning, which produced unflipped or "
-        "unlevelled output that looked correct. Remove the section from FlipList.txt "
+        "Remove the section from FlipList.txt "
         "or the contrast override file to import it as-is, or import it through the "
         "idoc pipeline, which implements both.")
 
@@ -180,13 +181,13 @@ def _nm_per_pixel(scale) -> float:
 
     if factor is None:
         supported = ', '.join(sorted(_NM_PER_UNIT))
+        # History: an unrecognised unit was once treated as nanometres, which silently wrote a scale wrong by orders
+        # of magnitude; now the import stops.
         raise NornirUserException(
             f"DM4 scale is expressed in {scale.Units!r}, which this importer cannot convert "
             f"to nanometres.\n\n"
             f"Recognised units: {supported}\n\n"
-            f"Previously an unrecognised unit was treated as nanometres, which silently "
-            f"wrote a scale wrong by orders of magnitude, so this now stops the import "
-            f"instead. Add the unit to _NM_PER_UNIT in the DM4 importer if it is valid.")
+            f"Add the unit to _NM_PER_UNIT in the DM4 importer if it is valid.")
 
     return float(scale.UnitsPerPixel) * factor
 
@@ -415,15 +416,15 @@ class DigitalMicrograph4Import(object):
             unreadable.append(f"tile number from the third-from-last '_' part ({found})")
 
         if unreadable:
+            # History: this once returned None and failed later with a TypeError that named neither the file nor
+            # the expected layout.
             raise NornirUserException(
                 f"Cannot read the {' or the '.join(unreadable)} of DM4 file "
                 f"'{fileName}{ext}'.\n\n"
                 f"DM4 filenames are expected to look like "
                 f"<name>_<tile>_<anything>_<section>, for example "
                 f"'Glumi1_3VBSED_stack_00_slice_0476.dm4' which is section 476, tile 0.\n\n"
-                f"Rename the file to match, or move it out of the import path. Previously "
-                f"this returned None and failed later with a TypeError that named neither "
-                f"the file nor the expected layout.")
+                f"Rename the file to match, or move it out of the import path.")
 
         return section_number, tile_number
 
