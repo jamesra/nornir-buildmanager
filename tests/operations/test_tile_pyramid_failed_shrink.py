@@ -35,8 +35,8 @@ def volume_dir():
     shutil.rmtree(path, ignore_errors=True)
 
 
-def _pyramid(volume_dir: str) -> FilterNode:
-    """A Leveled filter whose level 1 holds four 64x64 tiles."""
+def _pyramid(volume_dir: str, tile_size: int = 64) -> FilterNode:
+    """A Leveled filter whose level 1 holds four square tiles."""
     volume = VolumeManager.Load(volume_dir, Create=True)
     (_, block) = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
     (_, section) = block.UpdateOrAddChildByAttrib(SectionNode.Create(697), 'Number')
@@ -50,7 +50,7 @@ def _pyramid(volume_dir: str) -> FilterNode:
     rng = np.random.default_rng(697)
     for i in range(_TILES):
         nornir_imageregistration.SaveImage(os.path.join(level_dir, f'{i:03d}.png'),
-                                           rng.random((64, 64)).astype(np.float32), bpp=8)
+                                           rng.random((tile_size, tile_size)).astype(np.float32), bpp=8)
     VolumeManager.Save(volume)
     return filter_node
 
@@ -60,6 +60,12 @@ def test_complete_pyramid_builds(volume_dir: str) -> None:
     tile_ops.BuildTilePyramids(PyramidNode=filter_node.TilePyramid, Levels=[1, 2])
     level_dir = os.path.join(filter_node.TilePyramid.FullPath, '002')
     assert sorted(os.listdir(level_dir)) == [f'{i:03d}.png' for i in range(_TILES)]
+
+
+def test_tile_too_small_for_the_level_is_skipped(volume_dir: str) -> None:
+    """A 1-pixel tile has no pixels at level 2: skipped as before, not a failure (test_set_contrast's tiles)."""
+    filter_node = _pyramid(volume_dir, tile_size=1)
+    tile_ops.BuildTilePyramids(PyramidNode=filter_node.TilePyramid, Levels=[1, 2])
 
 
 def test_failed_shrink_fails_naming_the_tile(volume_dir: str) -> None:

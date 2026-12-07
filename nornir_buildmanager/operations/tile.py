@@ -3545,8 +3545,12 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                         RemoveSource = True
                         if t.filename in DestIsValid:
                             DestIsValid.remove(t.filename)
-                        failed_tiles.append(
-                            f"{t.inputFile} -> {os.path.join(OutputTileDir, t.filename)}: {e}")
+                        # A read or write that failed (OSError: ENOMEM, EIO, an unreadable PNG) leaves a hole.
+                        # A tile too small to shrink at this level (ValueError "height and width must be > 0")
+                        # has no pixels there and is skipped, as before.
+                        if isinstance(e, OSError):
+                            failed_tiles.append(
+                                f"{t.inputFile} -> {os.path.join(OutputTileDir, t.filename)}: {e}")
 
                 if RemoveSource:
                     level_failed = True
