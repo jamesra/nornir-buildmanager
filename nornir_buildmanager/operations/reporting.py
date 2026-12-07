@@ -5,6 +5,7 @@ Created on Oct 3, 2012
 """
 
 import datetime
+import html
 import logging
 import math
 import os
@@ -963,13 +964,31 @@ def ImgTagFromImageSetNode(Imageset, HtmlPaths, MaxImageWidth=None, MaxImageHeig
     if Logger is None:
         raise ValueError("Logger is None")
 
+    if not Imageset.HasLevels:
+        return ""
+
+    # Name the finest image before GetImage drops the nodes of deleted files, for the warning below.
+    finest_image = Imageset.MaxResLevel.find('Image')
+    expected_path = finest_image.FullPath if finest_image is not None else Imageset.MaxResLevel.FullPath
+
     requiredLevel = Imageset.FindDownsampleForSize((MaxImageHeight, MaxImageWidth))
     if requiredLevel is None:
         return ""
 
-    maxResImageNode = Imageset.GetImage(Imageset.MaxResLevel.Downsample)
+    # GetImage returns None when an image's file was deleted (e.g. Registered_TEM/*/Images). The report cannot
+    # rebuild an assembled image (Assemble does), so it shows the finest level left, or a placeholder; it used to
+    # dereference the None and stop the build (Docs RC, prod-1.7.37).
+    existing_images = [image for image in (Imageset.GetImage(level) for level in Imageset.Levels)
+                       if image is not None]
+    if not existing_images:
+        Logger.warning(f"MosaicReport: image missing, showing a placeholder: {expected_path}")
+        return f'Image missing: {html.escape(os.path.basename(expected_path))}'
+
+    maxResImageNode = existing_images[0]
     AnchorHREF = HtmlPaths.GetSubNodeFullPath(maxResImageNode)
     image_node = Imageset.GetImage(requiredLevel)
+    if image_node is None:
+        image_node = maxResImageNode
     return ImgTagFromImageNode(image_node, HtmlPaths, AnchorHREF=AnchorHREF, MaxImageWidth=MaxImageWidth,
                                MaxImageHeight=MaxImageHeight, Logger=Logger, **kwargs)
 

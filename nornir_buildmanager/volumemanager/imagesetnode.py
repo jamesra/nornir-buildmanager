@@ -22,15 +22,15 @@ class ImageSetNode(ImageSetBaseNode):
         level = self.MinResLevel
         while level.Downsample > self.MaxResLevel.Downsample:  # type: ignore[union-attr]
             levelImg = self.GetImage(level)
-            if levelImg is None:
-                level = self.MoreDetailedLevel(level.Downsample)  # type: ignore[union-attr]
-
-            dim = self.GetImage(level).Dimensions  # type: ignore[union-attr]
-            if isinstance(requested_size, tuple):
-                if dim[0] >= requested_size[0] and dim[1] >= requested_size[1]:
+            # A level whose file was deleted is skipped; reading the next level's image unchecked raised
+            # AttributeError when it was missing too (Docs RC, prod-1.7.37).
+            if levelImg is not None:
+                dim = levelImg.Dimensions
+                if isinstance(requested_size, tuple):
+                    if dim[0] >= requested_size[0] and dim[1] >= requested_size[1]:
+                        return level.Downsample  # type: ignore[union-attr]
+                elif dim[0] >= requested_size or dim[1] >= requested_size:
                     return level.Downsample  # type: ignore[union-attr]
-            elif dim[0] >= requested_size or dim[1] >= requested_size:
-                return level.Downsample  # type: ignore[union-attr]
 
             level = self.MoreDetailedLevel(level.Downsample)  # type: ignore[union-attr]
 
