@@ -59,11 +59,13 @@ def _require_stos_map(BlockNode: nornir_buildmanager.volumemanager.BlockNode,
 
 
 def require_existing_center_section(BlockNode: nornir_buildmanager.volumemanager.BlockNode,
-                                    CenterSection: int | None) -> None:
+                                    CenterSection: int | None, source: str = "Center section") -> None:
     """Raise NornirUserException when ``CenterSection`` is not a section of the block; None passes.
 
-    Docs RC (2026-12-07, prod-1.7.35): AlignSections -Center 700 saved 700 as the StosMap center while the
-    registration tree was built toward the nearest section, and the next stage failed with a cycle.
+    ``source`` names where the center came from, e.g. "Center section" for -Center or "StosMap X's center" for a
+    saved one. Docs RC (2026-12-07): AlignSections -Center 700 saved 700 as the StosMap center while the registration
+    tree was built toward the nearest section; prod-1.7.35 then failed with a cycle, and 1.7.36 built the volume
+    toward section 698 and exited 0.
     """
     if CenterSection is None:
         return
@@ -73,7 +75,7 @@ def require_existing_center_section(BlockNode: nornir_buildmanager.volumemanager
     below = max((n for n in numbers if n < CenterSection), default=None)
     above = min((n for n in numbers if n > CenterSection), default=None)
     raise NornirUserException(
-        f"Center section {CenterSection} does not exist in block {BlockNode.Name}. Nearest sections: "
+        f"{source} {CenterSection} does not exist in block {BlockNode.Name}. Nearest sections: "
         f"{below if below is not None else 'none'} below, {above if above is not None else 'none'} above. "
         f"Pass -Center with an existing section number.")
 

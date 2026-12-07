@@ -68,6 +68,7 @@ class TestSelectBestRegistrationChainProgress(unittest.TestCase):
         output_map.ClearBannedControlMappings.return_value = False
         output_map.FindAllControlsForMapped.return_value = set()
         output_map.FindCycle.return_value = None
+        output_map.Mappings = []  # no rows of dropped sections to remove
 
         output_group = mock.Mock()
 
@@ -101,6 +102,9 @@ class TestSliceToVolumeProgress(unittest.TestCase):
         stos_group.SectionMappings = []
         block = mock.Mock()
         stos_group.Parent = block
+        # The map's center must be a section of the block.
+        stos_map.CenterSection = 5
+        block.Sections = [mock.Mock(Number=5)]
 
         root = mock.Mock()
         root.SectionNumber = 5

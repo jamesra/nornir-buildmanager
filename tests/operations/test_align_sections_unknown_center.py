@@ -55,6 +55,52 @@ def test_unknown_center_is_refused_before_the_map_is_created(tmp_path, center: i
     assert volume.find("Block/StosMap") is None
 
 
+def _temalign_chain(volume_dir: str, *align_args: str) -> list[str]:
+    """TEMAlign's alignment steps (scripts/TEMAlign.sh), AlignSections through SliceToVolume, as one chain."""
+    return [volume_dir, '-debug',
+            'AlignSections', '-NumAdjacentSections', '1', '-Filters', 'Leveled', '-Downsample', '64', '-Channels',
+            'TEM', *align_args,
+            '--then', 'AssembleStosOverlays', '-StosGroup', 'StosBrute', '-Downsample', '64', '-StosMap',
+            'PotentialRegistrationChain',
+            '--then', 'SelectBestRegistrationChain', '-StosGroup', 'StosBrute', '-Downsample', '64', '-InputStosMap',
+            'PotentialRegistrationChain', '-OutputStosMap', 'FinalStosMap',
+            '--then', 'RefineSectionAlignment', '-InputGroup', 'StosBrute', '-InputDownsample', '64', '-OutputGroup',
+            'Grid', '-OutputDownsample', '32', '-Filters', 'Leveled',
+            '--then', 'SliceToVolume', '-Downsample', '32', '-InputGroup', 'Grid', '-OutputGroup', 'SliceToVolume',
+            '-NoLinearBlend']
+
+
+def test_temalign_chain_with_a_center_past_the_last_section_stops_at_align_sections(tmp_path) -> None:
+    # Docs RC, prod-1.7.36: -Center 700 on sections 690-698 built the volume toward 698 and exited 0.
+    volume_dir = _make_volume(str(tmp_path))
+
+    with pytest.raises(NornirUserException, match="Center section 700 does not exist.*699 below, none above"):
+        build.Execute(_temalign_chain(volume_dir, '-Center', '700'))
+
+    volume = VolumeManager.Load(volume_dir)
+    assert volume.find("Block/StosMap") is None
+    assert volume.find("Block/StosGroup") is None
+
+
+def test_temalign_chain_on_a_map_saved_with_an_unknown_center_stops(tmp_path) -> None:
+    """A volume 1.7.36 aligned with -Center 700: rerunning without -Center refuses the saved center."""
+    volume_dir = _make_volume(str(tmp_path))
+    volume = VolumeManager.Load(volume_dir)
+    block = volume.find('Block')
+    for name in ('PotentialRegistrationChain', 'FinalStosMap'):
+        saved = block.GetOrCreateStosMap(name)
+        saved.CenterSection = 700
+        saved.AddMapping(699, 698)
+    VolumeManager.Save(volume)
+
+    with pytest.raises(NornirUserException,
+                       match="StosMap PotentialRegistrationChain's saved center 700 does not exist"):
+        build.Execute(_temalign_chain(volume_dir))
+
+    volume = VolumeManager.Load(volume_dir)
+    assert volume.find("Block/StosGroup") is None
+
+
 def test_set_center_refuses_an_unknown_section(tmp_path) -> None:
     volume = VolumeManager.Load(_make_volume(str(tmp_path)))
     block = volume.find('Block')

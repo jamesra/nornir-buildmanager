@@ -27,8 +27,15 @@ class _StosMap:
     CenterSection: int | None = None
 
 
+@dataclass
+class _Section:
+    Number: int
+
+
 class _Block:
-    """Fails the test if SliceToVolume starts writing output."""
+    """Sections 690-699; fails the test if SliceToVolume starts writing output."""
+    Name: str = "TEM"
+    Sections: tuple[_Section, ...] = tuple(_Section(n) for n in range(690, 700))
 
     def GetOrCreateStosGroup(self, *args, **kwargs):
         raise AssertionError("SliceToVolume wrote output although the map is unusable")
@@ -89,3 +96,11 @@ def test_single_chain_passes_the_check() -> None:
                                                Tolerance=None)
     with pytest.raises(AssertionError, match="wrote output"):
         next(stage)
+
+
+def test_unknown_center_raises_before_writing() -> None:
+    # Docs RC, prod-1.7.36: a map saved with -Center 700 on sections 690-698 was built toward 698 with exit 0.
+    stos_map = _StosMap("FinalStosMap", [_Mapping(699, [698])], CenterSection=705)
+    message = _run(stos_map)
+    assert "StosMap FinalStosMap's center 705 does not exist" in message
+    assert "699 below, none above" in message

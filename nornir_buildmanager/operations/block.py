@@ -454,6 +454,9 @@ def CreateOrUpdateSectionToSectionMapping(Parameters,
     if not NewStosMap:
         if adjusted_center_section is None:
             adjusted_center_section = OutputMappingNode.CenterSection
+            # A map saved by 1.7.36 with -Center 700 kept building toward the nearest section with exit 0.
+            require_existing_center_section(block_node, adjusted_center_section,
+                                            f"StosMap {StosMapName}'s saved center")
 
         CenterChanged = adjusted_center_section != OutputMappingNode.CenterSection
         if CenterChanged:
@@ -4584,6 +4587,11 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
 
     block_node = stos_group_node.Parent
     InputStosGroupNode = stos_group_node
+
+    # A map saved with an unknown center (1.7.36, -Center 700 on sections 690-698) was built toward section 698 with
+    # exit 0; the detached-roots check below passes a single root whatever the center (Docs RC, 2026-12-07).
+    require_existing_center_section(block_node, stos_map_node.CenterSection,  # type: ignore[arg-type]
+                                    f"StosMap {stos_map_node.Name}'s center")
 
     if not OutputMap:
         OutputMap = OutputGroupName
