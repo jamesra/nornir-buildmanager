@@ -2118,7 +2118,7 @@
                       type="str" help="Name assigned to generated stos map." required="True"/>
             <Argument flag="-MaxAngle" dest="MaxReportedAngle"
                       type="float"
-                      help="Maximum angle value, in degrees, in output image heatmaps.  Defaults to max angle found for each section.  Specify a value to ensure consistent heatmap ranges for each transform.  15-30 degrees is usually a reasonable value."
+                      help="Maximum angle value, in degrees, in output image heatmaps.  Defaults to max angle found for each section.  Specify a value to ensure consistent heatmap ranges for each transform.  15-30 degrees is usually a reasonable value.  Warp images are drawn only when their file is missing: to redraw with a new -MaxAngle, delete the group's warp_*.png files first."
                       required="False"/>
             <Argument flag="-RenderToTargetSection" action="store_false" default="True" dest="RenderToSourceSpace"
                       help="Indicates whether the image is rendered in the source or target section coordinates.  Rendering to source will result in a square image.  Rendering to target is better for transforms to volume space."/>
