@@ -2304,8 +2304,10 @@ def CalculateStosGroupWarpMeasurementImages(Parameters, stos_map_node: StosMapNo
                     h = twarpView.GenerateWarpHistogram(WarpHistogramNode.DataFullPath)
                     h.Save(WarpHistogramNode.DataFullPath)
 
-                    plot.Histogram(h, WarpHistogramNode.ImageFullPath,
-                                   Title=str(MappedSection) + " -> " + str(mapping_node.Control), xlabel='Angle Delta')
+                    # The data file keeps radians; the plot axis is degrees, like the warp map's colour bar.
+                    plot.Histogram(TransformWarpView.WarpHistogramInDegrees(h), WarpHistogramNode.ImageFullPath,
+                                   Title=str(MappedSection) + " -> " + str(mapping_node.Control),
+                                   xlabel='Angle delta (degrees)')
 
                     WarpHistogramNode.SetTransform(StosTransformNode)
                     # WarpHistogramImageNode.SetTransform(StosTransformNode) 
