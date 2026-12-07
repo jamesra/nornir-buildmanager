@@ -103,3 +103,40 @@ def test_importers_route_through_helper(tmp_path: Path, module_name: str, kwargs
         assert "tolerated_errnos" not in helper.call_args.kwargs
     else:
         assert tuple(helper.call_args.kwargs["tolerated_errnos"]) == expected_tolerated
+
+
+@pytest.mark.parametrize(
+    ("module_name", "kwargs"),
+    [
+        ("dm4", {}),
+        ("mrc", {"Min": 0.1, "Max": 0.9}),
+        ("idoc", {"Min": 0.1, "Max": 0.9}),
+    ],
+)
+def test_overrides_come_from_the_capture_with_an_import_cache(tmp_path: Path, module_name: str,
+                                                              kwargs: dict) -> None:
+    """The user's overrides live in the capture; the import cache folder holds only computed files.
+
+    Docs RC (1.7.37): with NORNIR_IMPORT_CACHE_PATH set, a -NoCrush IDoc import read ContrastOverrides.txt from the
+    cache folder, so the capture's 690 2000-9000 became the automatic 2525-6705.
+    """
+    if module_name == "dm4":
+        pytest.importorskip("dm4", reason="dm4 package is not installed")
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / importers.DefaultHistogramFilename).write_text("#Section Min Max Gamma\n690 2000 9000 1\n")
+    cache = tmp_path / "cache"
+    module = importlib.import_module(f"nornir_buildmanager.importers.{module_name}")
+    loaded: list[dict] = []
+    real_load = importers.LoadOrCreateHistogramCutoffs
+
+    def _load(*args, **kw):
+        loaded.append(real_load(*args, **kw))
+        raise _Stop
+
+    with mock.patch.object(importers, "LoadOrCreateHistogramCutoffs", side_effect=_load), \
+            mock.patch.dict(os.environ, {"NORNIR_IMPORT_CACHE_PATH": str(cache)}), pytest.raises(_Stop):
+        next(module.Import(mock.Mock(), str(capture), **kwargs))
+
+    assert loaded == [{690: ContrastValue(690, 2000, 9000, 1.0)}]
+    assert not (cache / importers.DefaultHistogramFilename).exists()

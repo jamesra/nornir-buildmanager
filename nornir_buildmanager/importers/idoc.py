@@ -173,9 +173,9 @@ def Import(VolumeElement: VolumeNode,
     _validate_contrast_cutoffs(ContrastCutoffs)
 
     FlipList = nornir_buildmanager.importers.GetFlipList(ImportPath)
-    histogramFilename = os.path.join(
-        serialem_utils.get_import_cache_path(ImportPath),
-        nornir_buildmanager.importers.DefaultHistogramFilename)
+    # The user's overrides, in the capture as for MRC and DM4 imports; NORNIR_IMPORT_CACHE_PATH holds only computed
+    # files. Reading them from the cache folder turned 690 2000-9000 into the automatic 2525-6705 (Docs RC, 1.7.37).
+    histogramFilename = os.path.join(ImportPath, nornir_buildmanager.importers.DefaultHistogramFilename)
     ContrastMap = nornir_buildmanager.importers.LoadOrCreateHistogramCutoffs(
         histogramFilename, tolerated_errnos=(errno.EROFS, errno.EACCES))
 
