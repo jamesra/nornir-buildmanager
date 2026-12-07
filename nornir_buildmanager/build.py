@@ -733,13 +733,17 @@ def _skip_chain_segments(names: list[str], indices: range, reason: str) -> None:
 
 
 def _AppendTimingOutput(volumepath: str, timer: TaskTimer) -> None:
-    """Append a timing record for one pipeline invocation to Timing.txt."""
+    """Append a timing record for one pipeline invocation to Timing.txt, one tab-separated line per run.
+
+    ``str(timer)`` puts each task on its own line; Timing.txt keeps the same fields on one line, so runs that
+    were written without a newline no longer run together.
+    """
     out_str = str(timer)
     prettyoutput.Log(out_str)
     time_text_full_path = os.path.join(volumepath, 'Timing.txt')
     try:
         with open(time_text_full_path, 'a') as output_file:
-            output_file.writelines(out_str)
+            output_file.write(out_str.replace('\n', '') + '\n')
     except OSError:
         prettyoutput.Log('Could not write %s' % time_text_full_path)
 
