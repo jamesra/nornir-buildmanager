@@ -9,6 +9,7 @@ from typing import Generator
 
 import nornir_buildmanager.volumemanager
 import nornir_shared.misc as misc
+from nornir_buildmanager import no_delete
 
 
 def GetOrCreateImageNodeHelper(ParentNode, OutputImageName, InputTransformNode=None):
@@ -23,8 +24,10 @@ def GetOrCreateImageNodeHelper(ParentNode, OutputImageName, InputTransformNode=N
 
             # Check the image against its input transform. Comparing the transform with itself cleaned the
             # transform node and deleted its .stos file.
+            # Under -no-delete the stale node stays in the tree, so reuse it rather than append a second one.
             if (OverlayImageNode is not None and InputTransformNode is not None
-                    and OverlayImageNode.CleanIfInputTransformMismatched(InputTransformNode)):
+                    and OverlayImageNode.CleanIfInputTransformMismatched(InputTransformNode)
+                    and not no_delete.is_no_delete()):
                 OverlayImageNode = None
 
     if OverlayImageNode is None:
@@ -41,9 +44,13 @@ def GetOrCreateHistogramNodeHelper(ParentNode,
                                    ImagePath: str,
                                    InputTransformNode=None,
                                    Type: str | None = None):
-    """Create a Histogram node with child elements for the data and image"""
+    """Get or create the Histogram node whose Data child is DataPath, with child elements for the data and image.
+
+    A re-run reuses the existing node, or replaces it when its input transform changed. Under -no-delete a stale
+    node is kept (Clean is a no-op), so it is reused rather than a second node being appended.
+    """
     created = False
-    histogramNode = ParentNode.find('Histogram')
+    histogramNode = _FindHistogramForData(ParentNode, DataPath)
     if histogramNode is not None:
         if histogramNode.NeedsValidation:
             cleaned, reason = histogramNode.CleanIfInvalid()
@@ -53,7 +60,8 @@ def GetOrCreateHistogramNodeHelper(ParentNode,
             # Check the histogram against its input transform. Comparing the transform with itself cleaned the
             # transform node and deleted its .stos file.
             if (histogramNode is not None and InputTransformNode is not None
-                    and histogramNode.CleanIfInputTransformMismatched(InputTransformNode)):
+                    and histogramNode.CleanIfInputTransformMismatched(InputTransformNode)
+                    and not no_delete.is_no_delete()):
                 histogramNode = None
 
     if histogramNode is None:
@@ -70,6 +78,21 @@ def GetOrCreateHistogramNodeHelper(ParentNode,
         created = True
 
     return created, histogramNode
+
+
+def _FindHistogramForData(ParentNode, DataPath: str):
+    """Return the Histogram under ParentNode whose Data child names DataPath, or None.
+
+    A SectionMappings node can hold several transforms, each with its own histogram, so the first Histogram
+    child is not necessarily ours.
+    """
+    data_name = os.path.basename(DataPath)
+    for node in ParentNode.findall('Histogram'):
+        data_node = node.DataNode
+        if data_node is not None and data_node.Path == data_name:
+            return node
+
+    return None
 
 
 def GetOrCreateNodeHelper(ParentNode, tag, Path, InputTransformNode=None, CreateFunc=None, ReplaceFunc=None):

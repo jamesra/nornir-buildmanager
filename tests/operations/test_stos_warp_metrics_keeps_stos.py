@@ -183,3 +183,55 @@ def test_image_helper_keeps_transform(tmp_path) -> None:
     assert image is not old
     assert list(mapping.findall('Transform')) == [transform]
     assert os.path.exists(transform.FullPath)
+
+
+def test_histogram_helper_reuses_mismatched_histogram_under_no_delete(tmp_path) -> None:
+    mapping, transform = _changed_stos_mapping(tmp_path)
+    old = mapping.find('Histogram')
+    no_delete.set_no_delete(True)
+
+    created, histogram = GetOrCreateHistogramNodeHelper(mapping, old.DataNode.Path, old.ImageNode.Path,
+                                                        transform, Type=old.attrib['Type'])
+
+    assert not created
+    assert histogram is old
+    assert list(mapping.findall('Histogram')) == [old]
+    assert list(mapping.findall('Transform')) == [transform]
+
+
+def test_image_helper_reuses_mismatched_image_under_no_delete(tmp_path) -> None:
+    mapping, transform = _changed_stos_mapping(tmp_path)
+    old = mapping.find('Image')
+    no_delete.set_no_delete(True)
+
+    created, image = GetOrCreateImageNodeHelper(mapping, old.Path, transform)
+
+    assert not created
+    assert image is old
+    assert list(mapping.findall('Image')) == [old]
+
+
+def test_two_transforms_in_a_mapping_keep_their_own_histograms(tmp_path) -> None:
+    """Each transform's histogram is found by its data file, not as the mapping's first Histogram."""
+    volume_dir = make_volume(str(tmp_path))
+    volume = VolumeManager.Load(volume_dir)
+    mapping = volume.find('Block').GetStosGroup('Grid32', 32).GetSectionMapping(MAPPED)
+    first = mapping.find('Transform')
+    second = TransformNode.Create(str(CONTROL), 'Refine', 'second_' + first.Path, dict(first.attrib))
+    second.attrib['Type'] = 'Refine'
+    second.attrib['Path'] = 'second_' + first.Path
+    mapping.append(second)
+    with open(first.FullPath) as src, open(second.FullPath, 'w') as dst:
+        dst.write(src.read())
+    VolumeManager.Save(volume)
+
+    for _ in range(2):
+        _run(volume_dir)
+
+    mapping = _mapping(volume_dir)
+    histograms = list(mapping.findall('Histogram'))
+    data_files = sorted(h.DataNode.Path for h in histograms)
+    assert data_files == sorted('warpHistogram_' + os.path.splitext(t.Path)[0] + '.xml'
+                                for t in mapping.findall('Transform'))
+    assert all(os.path.exists(h.DataFullPath) for h in histograms)
+    assert all(os.path.exists(t.FullPath) for t in mapping.findall('Transform'))
