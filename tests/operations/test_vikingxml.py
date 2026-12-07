@@ -247,6 +247,65 @@ def test_parse_stos_rewrites_zip_when_stale() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def _zip_members(zip_path: str) -> dict[str, bytes]:
+    with zipfile.ZipFile(zip_path) as archive:
+        return {name: archive.read(name) for name in archive.namelist()}
+
+
+@pytest.mark.parametrize('same_size', [True, False])
+def test_parse_stos_rewrites_zip_when_a_restored_older_stos_differs(same_size: bool) -> None:
+    """A .stos restored from a backup is older than the zip; the zip must still be rebuilt with its bytes."""
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        volume = _build_volume_with_stos_groups(['GroupA'], volume_path=temp_dir)
+        block = volume.find('Block')
+        assert block is not None
+        (stos_path,) = _write_pending_stos_files(volume, 'GroupA')
+        vikingxml.ParseStos(volume, ETree.Element('Volume', {'num_stos': '0'}), 'TestMap', 'GroupA')
+        zip_path = os.path.join(block.FullPath, 'GroupA.zip')
+
+        with open(stos_path, 'rb') as handle:
+            original = handle.read()
+        restored = original.replace(b'stos:', b'STOS:') if same_size else original + b'restored\n'
+        assert restored != original and (len(restored) == len(original)) == same_size
+        with open(stos_path, 'wb') as handle:
+            handle.write(restored)
+        older = os.path.getmtime(zip_path) - 3600
+        os.utime(stos_path, (older, older))
+
+        vikingxml.ParseStos(volume, ETree.Element('Volume', {'num_stos': '0'}), 'TestMap', 'GroupA')
+        assert _zip_members(zip_path) == {os.path.basename(stos_path): restored}
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_stos_group_zip_is_fresh_checks_membership_and_bytes() -> None:
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        sources = []
+        for name in ('a.stos', 'b.stos'):
+            path = os.path.join(temp_dir, name)
+            with open(path, 'w', encoding='utf-8') as handle:
+                handle.write(f'stos:{name}\n')
+            sources.append((path, name))
+        zip_path = os.path.join(temp_dir, 'G.zip')
+        with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+            for path, name in sources:
+                archive.write(path, arcname=name)
+        later = os.path.getmtime(sources[-1][0]) + 60
+        os.utime(zip_path, (later, later))
+
+        assert vikingxml._stos_group_zip_is_fresh(zip_path, sources)
+        assert not vikingxml._stos_group_zip_is_fresh(zip_path, sources[:1]), 'a removed file'
+        extra = os.path.join(temp_dir, 'c.stos')
+        with open(extra, 'w', encoding='utf-8') as handle:
+            handle.write('stos:c.stos\n')
+        os.utime(extra, (later - 120, later - 120))
+        assert not vikingxml._stos_group_zip_is_fresh(zip_path, [*sources, (extra, 'c.stos')]), 'an added file'
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 def test_create_vikingxml_version_2_sections_wrapper() -> None:
     temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
     try:

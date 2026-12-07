@@ -8,6 +8,7 @@ import functools
 import logging
 import os
 import zipfile
+import zlib
 
 import nornir_buildmanager.volumemanager
 import nornir_pools
@@ -76,32 +77,56 @@ def _normalize_zip_member_name(name: str) -> str:
     return name.replace('\\', '/')
 
 
+def _file_crc32(path: str, chunk_size: int = 1 << 20) -> int:
+    """CRC32 of a file's bytes, as a zip member records it."""
+    crc = 0
+    with open(path, 'rb') as handle:
+        while chunk := handle.read(chunk_size):
+            crc = zlib.crc32(chunk, crc)
+    return crc
+
+
 def _stos_group_zip_is_fresh(zip_fullpath: str, members: list[tuple[str, str]]) -> bool:
-    """True when zip exists, contains exactly *members*, and is not older than any source."""
+    """True when the zip holds exactly *members*, with the same bytes, and no source is newer than it.
+
+    Comparing times alone missed a restore: .stos files brought back from a backup are older than the zip, so the
+    zip kept serving the registration they replaced (Docs RC, 2026-12-06). So the member names, then each member's
+    size and CRC32 (both stored in the zip) must match the current files. Sizes are checked first because they need
+    no read; the CRC32 check reads every source once.
+    """
     if not members or not os.path.isfile(zip_fullpath):
         return False
 
     zip_mtime_ns = nornir_shared.files.file_mtime_ns(zip_fullpath)
-    expected = set()
+    expected: dict[str, str] = {}
     for source, arcname in members:
         if nornir_shared.files.is_significantly_newer(nornir_shared.files.file_mtime_ns(source), zip_mtime_ns):
             return False
-        expected.add(_normalize_zip_member_name(arcname))
+        expected[_normalize_zip_member_name(arcname)] = source
 
     try:
         with zipfile.ZipFile(zip_fullpath, 'r') as archive:
-            actual = {_normalize_zip_member_name(name) for name in archive.namelist()}
+            infos = archive.infolist()
     except zipfile.BadZipFile:
         return False
 
-    return actual == expected
+    actual = {_normalize_zip_member_name(info.filename): info for info in infos}
+    if len(actual) != len(infos) or actual.keys() != expected.keys():
+        return False
+
+    try:
+        if any(os.path.getsize(expected[name]) != info.file_size for name, info in actual.items()):
+            return False
+        return all(_file_crc32(expected[name]) == info.CRC for name, info in actual.items())
+    except OSError:
+        return False
 
 
 def _write_stos_group_zip(block_node, stos_group, pending: list[tuple]) -> str | None:
     """Write or reuse ``{Block}/{StosGroup.Name}.zip`` for StosMap-filtered pending transforms.
 
     Returns the volume-relative zip path on success, or None when nothing was packaged.
-    Skips rewrite when the existing zip's mtime and member set already match sources.
+    Skips the rewrite when the existing zip already holds the sources' bytes (see ``_stos_group_zip_is_fresh``).
     """
     members = _pending_stos_members(pending)
     if not members:
