@@ -3519,6 +3519,7 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
             t.inputFile = inputFile
             taskList.append(t)
 
+        failed_tiles: list[str] = []
         if pool is not None:
 
             for t in taskList:
@@ -3526,7 +3527,9 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                 if hasattr(t, 'returncode'):
                     if t.returncode > 0:
                         RemoveSource = True
-                        DestIsValid.remove(t.filename)
+                        failed_tiles.append(f"{t.inputFile} -> {os.path.join(OutputTileDir, t.filename)}: "
+                                            f"exit code {t.returncode}")
+                        DestIsValid.discard(t.filename)
                         prettyoutput.LogErr(
                             '\n*** Suspected bad input file to pyramid, deleting the source image.  Rerun scripts to attempt adding the file again.\n')
                         try:
@@ -3538,13 +3541,19 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                         t.wait()  # We do this to ensure any exceptions are raised
                         RemoveSource = False
                         DestIsValid.add(t.filename)
-                    except Exception:
+                    except Exception as e:
                         RemoveSource = True
                         if t.filename in DestIsValid:
                             DestIsValid.remove(t.filename)
+                        failed_tiles.append(
+                            f"{t.inputFile} -> {os.path.join(OutputTileDir, t.filename)}: {e}")
 
                 if RemoveSource:
                     level_failed = True
+                    # A failed shrink must not leave a partial tile that the next run's
+                    # "level is complete" check (it samples one tile) would accept.
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(os.path.join(OutputTileDir, t.filename))
                     if not nornir_shared.images.IsValidImage(t.inputFile):
                         prettyoutput.LogErr(
                             '\n*** Suspected bad input file to pyramid, deleting the source image.  Rerun scripts to attempt adding the file again.\n')
@@ -3552,6 +3561,13 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                             os.remove(t.inputFile)
                         except OSError:
                             pass
+
+        if failed_tiles:
+            # A level with a hole is served by Viking and read by Assemble: fail the section, naming the tiles,
+            # rather than build coarser levels from it. The next run regenerates the missing tiles.
+            raise RuntimeError(
+                f"BuildTilePyramids: {len(failed_tiles)} tile(s) of level {thisLevePathlStr} under "
+                f"{InputPyramidFullPath} could not be built:\n  " + "\n  ".join(failed_tiles))
 
         # Save the list of files we know are good as input the next iteration
         PreviouslyGeneratedOutputFiles = frozenset(DestIsValid)
