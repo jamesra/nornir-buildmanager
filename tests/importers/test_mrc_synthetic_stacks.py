@@ -1,7 +1,8 @@
-"""MRCFile on small synthetic stacks: pixel size per mode.
+"""MRCFile on small synthetic stacks: pixel size per mode, and non-square frames read as (rows, cols).
 
 Docs RC round 38 (2026-12-07): mode 2 (float32) was given 2 bytes per pixel, so HealthProblem's expected size and every
-frame offset after the first were wrong.
+frame offset after the first were wrong; img_shape was (XDim, YDim), so a non-square frame was reshaped to the wrong
+shape. The MRC stores X fastest (mapc=1), so a frame is a (YDim, XDim) array.
 """
 
 from __future__ import annotations
@@ -83,3 +84,24 @@ class TestBytesPerPixel(_TempDirCase):
             f.truncate(os.path.getsize(path) - 4)
         self.assertIn("truncated", MRCFile.HealthProblem(path))
 
+
+class TestNonSquareFrames(_TempDirCase):
+    """A 6 wide by 4 high frame reads as a (4, 6) array with the pixels where they were written."""
+
+    def test_img_shape_is_rows_then_columns(self) -> None:
+        (_, mrc) = self._load(_pattern(2, 4, 6, np.uint16), mode=6)
+        self.assertEqual((4, 6), tuple(mrc.img_shape))
+
+    def test_numpy_reads_are_not_transposed(self) -> None:
+        frames = _pattern(2, 4, 6, np.uint16)
+        (_, mrc) = self._load(frames, mode=6)
+        for i in range(2):
+            np.testing.assert_array_equal(frames[i], mrc.get_tile_as_numpy(i))
+            np.testing.assert_array_equal(frames[i], mrc.get_tile_as_numpy_memmap(i))
+
+    def test_pillow_image_is_width_by_height(self) -> None:
+        frames = _pattern(2, 4, 6, np.uint16)
+        (_, mrc) = self._load(frames, mode=6)
+        im = mrc.get_tile_as_image(1)
+        self.assertEqual((6, 4), im.size)
+        np.testing.assert_array_equal(frames[1].astype(np.int32), np.asarray(im))

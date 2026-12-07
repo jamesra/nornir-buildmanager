@@ -1218,7 +1218,12 @@ class MRCFile:
 
     @property
     def img_shape(self) -> NDArray[np.int64]:
-        return numpy.asarray((self.img_XDim, self.img_YDim), dtype=numpy.int64)
+        """Frame shape as numpy (rows, cols) = (YDim, XDim): the MRC stores X fastest (mapc=1).
+
+        Every caller uses it that way (reshape, memmap, Pillow size, CreateRigidTransform, mosaic_placements). It was
+        (XDim, YDim), which misread non-square frames (Docs RC round 38); square frames are unchanged.
+        """
+        return numpy.asarray((self.img_YDim, self.img_XDim), dtype=numpy.int64)
 
     def __init__(self, mrc, isBigEndian: bool = False):
         self.mrc = mrc
