@@ -42,6 +42,21 @@ def RemoveStosGroup(GroupName: str, BlockNode, Downsample, **kwargs):
         f"Existing stos groups: {', '.join(existing) if existing else 'none'}")
 
 
+def _require_stos_group(BlockNode, GroupName: str, Downsample: float):
+    """The block's stos group named ``GroupName`` at ``Downsample``; a missing group raises, listing those that exist.
+
+    Docs RC (2026-12-06): a mistyped group name printed a line (or created the group) and exited 0.
+    """
+    stos_group = BlockNode.GetStosGroup(GroupName, Downsample)
+    if stos_group is not None:
+        return stos_group
+
+    existing = sorted(f"{sg.Name} (-Downsample {sg.Downsample:g})" for sg in BlockNode.StosGroups)
+    raise NornirUserException(
+        f"Stos group {GroupName} with downsample {Downsample} does not exist in block {BlockNode.Name}. "
+        f"Existing stos groups: {', '.join(existing) if existing else 'none'}")
+
+
 def ListStosGroups(BlockNode, **kwargs):
     print("Slice-to-Slice Transform Groups")
     print("")
@@ -65,12 +80,12 @@ def ListGroupSectionMappings(BlockNode, GroupName, Downsample, **kwargs):
                                                   'Section'.ljust(10), 'Channel'.ljust(10), 'Filter'.ljust(10)))
 
     for transforms in [sm.Transforms for sm in
-                       sorted(StosGroup.SectionMappings, key=lambda sm: sm.SourceSectionNumber)]:
+                       sorted(StosGroup.SectionMappings, key=lambda sm: sm.MappedSectionNumber)]:
         for t in transforms:
-            print("{0:s}{1:s}{2:s}{3:s}{4:s}{5:s}{6:s}".format(repr(t.SourceSectionNumber).ljust(10),
+            print("{0:s}{1:s}{2:s}{3:s}{4:s}{5:s}{6:s}".format(repr(t.MappedSectionNumber).ljust(10),
                                                                t.MappedChannelName.ljust(10),
                                                                t.MappedFilterName.ljust(10),
-                                                               repr(t.TargetSectionNumber).ljust(10),
+                                                               repr(t.ControlSectionNumber).ljust(10),
                                                                t.ControlChannelName.ljust(10),
                                                                t.ControlFilterName.ljust(10),
                                                                t.Type.ljust(10)))
@@ -83,18 +98,18 @@ def CopyStosGroup(BlockNode, SourceGroupName, TargetGroupName, Downsample, **kwa
     @param Downsample int: The downsample level to copy
     
     Copy the transforms from one stos group to another.  If the target group does not exist it is created.
+    A source group that does not exist raises, listing the groups that do; it is never created.
     :param BlockNode:
     :param SourceGroupName:
     :param TargetGroupName:
     :param Downsample:
     '''
-    # Get or create the TargetGroup
-    (created_source, SourceGroup) = BlockNode.GetOrCreateStosGroup(SourceGroupName, Downsample)
+    SourceGroup = _require_stos_group(BlockNode, SourceGroupName, Downsample)
     (created_target, TargetGroup) = BlockNode.GetOrCreateStosGroup(TargetGroupName, Downsample)
 
     for sourceSectionMapping in SourceGroup.SectionMappings:
         (created_mapping, targetSectionMapping) = TargetGroup.GetOrCreateSectionMapping(
-            sourceSectionMapping.SourceSectionNumber)
+            sourceSectionMapping.MappedSectionNumber)
         CopySectionMappingTransforms(sourceSectionMapping, targetSectionMapping)
 
     return TargetGroup
@@ -110,9 +125,9 @@ def CopySectionMappingTransforms(SourceMapping, TargetMapping):
 
     for source_transform in SourceMapping.Transforms:
         # Copy the file that 
-        ControlFilter = BlockNode.GetSection(source_transform.TargetSectionNumber).GetChannel(
+        ControlFilter = BlockNode.GetSection(source_transform.ControlSectionNumber).GetChannel(
             source_transform.ControlChannelName).GetFilter(source_transform.ControlFilterName)
-        MappedFilter = BlockNode.GetSection(source_transform.SourceSectionNumber).GetChannel(
+        MappedFilter = BlockNode.GetSection(source_transform.MappedSectionNumber).GetChannel(
             source_transform.MappedChannelName).GetFilter(source_transform.MappedFilterName)
 
         # Remove the existing transform and replace it
@@ -123,10 +138,12 @@ def CopySectionMappingTransforms(SourceMapping, TargetMapping):
 
         # Copy the transform file itself
         SourceStosFullpath = source_transform.FullPath
-        TargetStosFullpath = os.path.join(TargetMapping.Parent.FullPath, os.path.basename(SourceStosFullpath))
-        shutil.copy(SourceStosFullpath, TargetStosFullpath)
+        TargetStosFilename = os.path.basename(SourceStosFullpath)
+        os.makedirs(TargetGroup.FullPath, exist_ok=True)
+        shutil.copy(SourceStosFullpath, os.path.join(TargetGroup.FullPath, TargetStosFilename))
 
-        TargetGroup.GetOrCreateStosTransformNode(ControlFilter, MappedFilter, source_transform.Type, TargetStosFullpath)
+        # The node's Path is relative to the group folder, as in ImportStos; a full path would be stored as-is.
+        TargetGroup.GetOrCreateStosTransformNode(ControlFilter, MappedFilter, source_transform.Type, TargetStosFilename)
 
 
 def ImportStos(InputStosFullpath, BlockNode, GroupName,
