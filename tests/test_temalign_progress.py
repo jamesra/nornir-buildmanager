@@ -55,6 +55,7 @@ class TestSelectBestRegistrationChainProgress(unittest.TestCase):
         input_map = mock.Mock()
         input_map.CenterSection = 5
         input_map.MappedToControls.return_value = {1: [], 2: []}
+        input_map.FindCycle.return_value = None  # SelectBestRegistrationChain refuses a map with a cycle
         input_group.GetSectionMapping.return_value = None
 
         block = mock.Mock()
@@ -66,6 +67,7 @@ class TestSelectBestRegistrationChainProgress(unittest.TestCase):
         output_map.CenterSection = 5
         output_map.ClearBannedControlMappings.return_value = False
         output_map.FindAllControlsForMapped.return_value = set()
+        output_map.FindCycle.return_value = None
 
         output_group = mock.Mock()
 
