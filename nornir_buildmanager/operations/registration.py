@@ -455,24 +455,23 @@ def GridTransform(Parameters, TransformNode, FilterNode, RegistrationDownsample,
             OutputTransformNode.SetTransform(InputTransformNode)
             SaveRequired = True
 
-            if Logger is not None:
-                last_displacement = (
-                    diagnostics.average_displacement_per_iteration[-1]
-                    if diagnostics.average_displacement_per_iteration
-                    else 0.0
-                )
-                last_max = (
-                    diagnostics.max_displacement_per_iteration[-1]
-                    if diagnostics.max_displacement_per_iteration
-                    else 0.0
-                )
-                Logger.info(
-                    "RefineGridMosaic completed %d pass(es), converged=%s, last mean displacement=%g, max=%g",
-                    diagnostics.iterations_completed,
-                    diagnostics.converged,
-                    last_displacement,
-                    last_max,
-                )
+            last_displacement = (
+                diagnostics.average_displacement_per_iteration[-1]
+                if diagnostics.average_displacement_per_iteration
+                else 0.0
+            )
+            last_max = (
+                diagnostics.max_displacement_per_iteration[-1]
+                if diagnostics.max_displacement_per_iteration
+                else 0.0
+            )
+            section_node = TransformParentNode.FindParent('Section')
+            section_number = section_node.Number if section_node is not None else '?'
+            # prettyoutput.Log prints the summary without -debug too (Docs RC round 40, 2026-12-07).
+            prettyoutput.Log(
+                f"Section {section_number}: RefineGridMosaic completed {diagnostics.iterations_completed} pass(es), "
+                f"converged={diagnostics.converged}, last mean displacement={last_displacement:g}, "
+                f"max={last_max:g}: {OutputTransformNode.FullPath}")
 
             TransformNodeToZeroOrigin(OutputTransformNode)
         except Exception as e:
