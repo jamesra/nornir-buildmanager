@@ -846,6 +846,17 @@ def _apply_temp_dir_override() -> None:
         os.environ['TMPDIR'] = temp_dir
 
 
+def _escape_unencodable_output() -> None:
+    """Escape characters stdout/stderr cannot encode instead of raising, keeping their encoding.
+
+    Redirected output on Windows is cp1252, and the "→" in stage labels raised UnicodeEncodeError (Docs RC,
+    2026-12-06).
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(errors='backslashreplace')
+
+
 def Execute(buildArgs=None):
     """Run the nornir-build command line entrypoint.
 
@@ -854,6 +865,8 @@ def Execute(buildArgs=None):
     """
     # Spend more time on each thread before switching
     # sys.setswitchinterval(500)
+
+    _escape_unencodable_output()
 
     if buildArgs is None:
         buildArgs = sys.argv[1:]
