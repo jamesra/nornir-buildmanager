@@ -32,6 +32,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[2] / 'scripts'
 GLOBAL_FLAGS = _ROOT_FLAGS_NO_VALUE | _ROOT_FLAGS_WITH_VALUE
 
 FLAG_RE = re.compile(r'^-[A-Za-z]')
+RETIRED_HELP_RE = re.compile(r'^\s*(deprecated|ignored)\b', re.IGNORECASE)
 CMD_COMMENT_RE = re.compile(r'^\s*(rem\b|::|#)', re.IGNORECASE)
 CMD_COMMAND_RE = re.compile(r'^\s*@?nornir-build\s+%1\s+(?P<rest>.*)$')
 
@@ -53,6 +54,21 @@ def load_pipeline_flags() -> dict[str, set[str]]:
 
     shared = flags_of(root) | GLOBAL_FLAGS
     return {p.get('Name', ''): flags_of(p) | shared for p in root.findall('Pipeline')}
+
+
+def load_retired_flags() -> dict[str, set[str]]:
+    """Map each pipeline name to its flags whose help starts with "Deprecated" or "Ignored".
+
+    Pipelines.xml keeps such flags so old command lines still parse; the scripts must use the current flag.
+    """
+    root = etree.parse(PIPELINES_XML).getroot()
+    retired: dict[str, set[str]] = {}
+    for pipeline in root.findall('Pipeline'):
+        retired[pipeline.get('Name', '')] = {
+            name.strip()
+            for arg in pipeline.findall('Arguments/Argument') if RETIRED_HELP_RE.match(arg.get('help', ''))
+            for name in arg.get('flag', '').split(',')}
+    return retired
 
 
 def cmd_commands(path: Path) -> list[ScriptCommand]:
@@ -121,6 +137,14 @@ class TestScriptFlagsMatchPipelines(unittest.TestCase):
             for arg in command.args:
                 if FLAG_RE.match(arg) and arg not in flags:
                     problems.append(f'{command.script}: {command.pipeline} has no flag {arg}')
+        self.assertEqual([], problems, '\n'.join(problems))
+
+    def test_no_deprecated_or_ignored_flags(self) -> None:
+        """No script passes a flag Pipelines.xml keeps only for old command lines (help "Deprecated..."/"Ignored...")."""
+        retired = load_retired_flags()
+        problems = [f'{command.script}: {command.pipeline} {arg} is deprecated or ignored'
+                    for command in all_script_commands()
+                    for arg in command.args if arg in retired.get(command.pipeline, set())]
         self.assertEqual([], problems, '\n'.join(problems))
 
 
