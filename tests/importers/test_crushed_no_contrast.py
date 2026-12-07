@@ -197,7 +197,8 @@ class TestNoContrastOnCrushedFilters:
 
         class _Histogram:
             # A histogram built from an input transform: SetContrastRange skips ones without (e7361ac).
-            attrib = {'InputTransformType': 'mosaic'}
+            def __init__(self) -> None:
+                self.attrib = {'InputTransformType': 'mosaic'}
 
             def FindParent(self, tag):
                 return crushed if tag == 'Filter' else None
