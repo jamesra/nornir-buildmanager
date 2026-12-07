@@ -2452,8 +2452,8 @@
         </Arguments>
         <Iterate VariableName="BlockNode" XPath="Block">
             <Iterate VariableName="StosMapNode" XPath="StosMap[@Name='#InputMap']">
-                <Iterate VariableName="StosGroupNode" Root="BlockNode"
-                         XPath="StosGroup[@Name='#StovInputGroup#StovDownsample']">
+                <Select Required="True" VariableName="StosGroupNode" Root="BlockNode"
+                        XPath="StosGroup[@Name='#StovInputGroup#StovDownsample']"/>
                     <PythonCall Function="block.BuildSliceToVolumeTransforms"
                                 OutputMap="#OutputMap" OutputGroupName="#StovOutputGroupName"
                                 Downsample="#StovDownsample" Enrich="#Enrich" Tolerance="#Tolerance"
@@ -2468,7 +2468,6 @@
                                 chain_consistent_linear="#chain_consistent_linear"
                                 NoLinearBlend="#NoLinearBlend">
                     </PythonCall>
-                </Iterate>
             </Iterate>
         </Iterate>
     </Pipeline>
@@ -2506,14 +2505,13 @@
                 <PythonCall Function="block.AssembleStosOverlays" group_node="#StosGroupNode"/>
                 </Iterate> </Iterate> -->
 
-            <Iterate VariableName="StosGroupNode" Root="BlockNode"
-                     XPath="StosGroup[@Name='#VolumeImageGroupName#VolumeImageDownsample']">
+            <Select Required="True" VariableName="StosGroupNode" Root="BlockNode"
+                    XPath="StosGroup[@Name='#VolumeImageGroupName#VolumeImageDownsample']"/>
                 <Iterate VariableName="TransformNodeObj" Root="StosGroupNode"
                          XPath="SectionMappings/Transform">
                     <PythonCall Function="block.SectionToVolumeImage"
                                 TransformNode="#TransformNodeObj"/>
                 </Iterate>
-            </Iterate>
         </Iterate>
     </Pipeline>
 

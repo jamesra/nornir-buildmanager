@@ -566,20 +566,28 @@ def pair_uses_masks(control_filter: FilterNode, mapped_filter: FilterNode) -> bo
     A filter with no Mask filter (LM volumes have none) registers with a full-frame mask:
     the .stos names no masks and every pixel counts (James, 2026-11-20, "142: B"). Each such
     filter is logged once per process, so every section that falls back is in the log.
+
+    Raises MissingMaskError when the filter names a mask other than the default (MaskName set on purpose, e.g.
+    with SetFilterMaskName) and that mask filter does not exist: every registration uses the masks, so the
+    chosen mask is never silently replaced by a full frame (James, 2026-12-06). The default name counts as
+    unset because Assemble writes it on every filter it assembles.
     """
     uses_masks = True
     for filter_node in (control_filter, mapped_filter):
         if filter_has_assemble_mask(filter_node):
             continue
+        section = filter_node.FindParent('Section')
+        channel = filter_node.FindParent('Channel')
+        mask_name = filter_node.MaskName or filter_node.DefaultMaskName
+        where = (f"Section {getattr(section, 'Number', '?')} channel {getattr(channel, 'Name', '?')} "
+                 f"filter {filter_node.Name}: mask filter {mask_name} does not exist")
+        if isinstance(filter_node.MaskName, str) and filter_node.MaskName != filter_node.DefaultMaskName:
+            raise MissingMaskError(f"{where}. Its MaskName was set to {mask_name}; build that mask filter or set "
+                                   f"another with SetFilterMaskName ({filter_node.FullPath})")
         uses_masks = False
         if filter_node.FullPath not in _full_frame_mask_filters_logged:
             _full_frame_mask_filters_logged.add(filter_node.FullPath)
-            section = filter_node.FindParent('Section')
-            channel = filter_node.FindParent('Channel')
-            mask_name = filter_node.MaskName or filter_node.DefaultMaskName
-            message = (f"Section {getattr(section, 'Number', '?')} channel {getattr(channel, 'Name', '?')} "
-                       f"filter {filter_node.Name}: mask filter {mask_name} does not exist; registering with a "
-                       f"full-frame mask ({filter_node.FullPath})")
+            message = f"{where}; registering with a full-frame mask ({filter_node.FullPath})"
             prettyoutput.Log(message)
             logging.getLogger(__name__).warning(message)
     return uses_masks

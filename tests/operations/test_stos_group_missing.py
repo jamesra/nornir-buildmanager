@@ -58,6 +58,8 @@ def test_list_group_section_mappings_of_missing_group_fails(tmp_path) -> None:
     ['ScaleVolumeTransforms', '-InputGroup', 'Gird', '-InputDownsample', '32', '-OutputDownsample', '16'],
     ['LinearizeVolume', '-InputGroup', 'Gird', '-InputDownsample', '32', '-OutputGroup', 'Linear'],
     ['MosaicToVolume', '-InputGroup', 'Gird', '-InputDownsample', '32', '-InputMap', 'FinalStosMap'],
+    ['SliceToVolume', '-InputGroup', 'Gird', '-Downsample', '32', '-InputMap', 'FinalStosMap'],
+    ['VolumeImage', '-InputGroup', 'Gird', '-InputDownsample', '32'],
 ])
 def test_xml_stos_group_select_of_missing_group_fails(tmp_path, args: list[str]) -> None:
     volume_dir = make_volume(str(tmp_path))
