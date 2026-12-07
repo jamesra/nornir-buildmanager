@@ -21,6 +21,7 @@ from xml.sax.saxutils import escape
 
 import nornir_buildmanager
 from nornir_buildmanager.exceptions import NornirUserException
+from nornir_buildmanager.importers import cache_key
 from nornir_buildmanager.volumemanager import (
     XElementWrapper,
     HistogramNode,
@@ -693,8 +694,9 @@ def _cache_input_basenames(cache_inputs: Sequence[str]) -> list[str]:
 
 def _is_histogram_cache_fresh(histogram_cache_path: str,
                               cache_inputs: Sequence[str],
-                              expected_stride: int) -> bool:
-    """Return True if XML + sidecar match version, stride, input set, and mtimes."""
+                              expected_stride: int,
+                              inputs_state: cache_key.CacheInputsState | None = None) -> bool:
+    """Return True if XML + sidecar match version, stride, input set, key (``cache_key``) and mtimes."""
     if not os.path.exists(histogram_cache_path):
         return False
     sidecar = histogram_cache_sidecar_path(histogram_cache_path)
@@ -717,26 +719,28 @@ def _is_histogram_cache_fresh(histogram_cache_path: str,
         xml_mtime_ns = files.file_mtime_ns(histogram_cache_path)
     except OSError:
         return False
-    input_mtimes_ns: list[int] = []
-    for path in cache_inputs:
-        try:
-            if os.path.exists(path):
-                input_mtimes_ns.append(files.file_mtime_ns(path))
-        except OSError:
-            continue
-    if input_mtimes_ns and files.is_significantly_newer(max(input_mtimes_ns), xml_mtime_ns):
+    if inputs_state is None:
+        inputs_state = cache_key.cache_inputs_state(cache_inputs)
+    if meta.get('key') != inputs_state.key:
+        return False  # another capture's histogram, or one from before the key existed
+    if inputs_state.newest_mtime_ns is not None and \
+            files.is_significantly_newer(inputs_state.newest_mtime_ns, xml_mtime_ns):
         return False
     return True
 
 
 def _write_histogram_cache_sidecar(histogram_cache_path: str,
                                    cache_inputs: Sequence[str],
-                                   stride: int) -> None:
+                                   stride: int,
+                                   inputs_state: cache_key.CacheInputsState | None = None) -> None:
     sidecar = histogram_cache_sidecar_path(histogram_cache_path)
+    if inputs_state is None:
+        inputs_state = cache_key.cache_inputs_state(cache_inputs)
     meta = {
         'version': HISTOGRAM_CACHE_VERSION,
         'stride': int(stride),
         'inputs': _cache_input_basenames(cache_inputs),
+        'key': inputs_state.key,
     }
     os.makedirs(os.path.dirname(sidecar) or '.', exist_ok=True)
     with open(sidecar, 'w', encoding='utf-8') as f:
@@ -756,13 +760,14 @@ def _is_legacy_histogram_current(histogram_path: str, cache_inputs: Sequence[str
 
 
 def _save_histogram_cache(histogram_obj: Histogram, histogram_cache_path: str, cache_inputs: Sequence[str],
-                          stride: int, write_xml: bool = True) -> None:
+                          stride: int, write_xml: bool = True,
+                          inputs_state: cache_key.CacheInputsState | None = None) -> None:
     """Write the cache XML and sidecar; a read-only or unwritable location only costs the cache."""
     try:
         os.makedirs(os.path.dirname(histogram_cache_path) or '.', exist_ok=True)
         if write_xml:
             histogram_obj.Save(histogram_cache_path)
-        _write_histogram_cache_sidecar(histogram_cache_path, cache_inputs, stride)
+        _write_histogram_cache_sidecar(histogram_cache_path, cache_inputs, stride, inputs_state)
     except OSError as e:
         prettyoutput.Log(f"Could not cache the histogram at {histogram_cache_path}: {e}")
 
@@ -771,17 +776,19 @@ def ensure_histogram_cache(histogram_cache_path: str,
                            calculate_histogram: Callable[[], Histogram],
                            cache_inputs: Sequence[str],
                            stride: int = 1,
-                           legacy_cache_path: str | None = None) -> Histogram:
+                           legacy_cache_path: str | None = None,
+                           inputs_state: cache_key.CacheInputsState | None = None) -> Histogram:
     """Load a fresh histogram cache or recompute, clean, and save XML + sidecar.
 
-    Freshness requires matching cache version/stride, matching input basenames,
-    and XML mtime at least as new as every existing path in *cache_inputs*.
+    Freshness requires matching cache version/stride, matching input basenames, the inputs' key
+    (``cache_key``), and XML mtime at least as new as every existing path in *cache_inputs*.
 
     :param legacy_cache_path: A Histogram.xml from before cache sidecars existed. Used instead of
         recomputing when it has no sidecar and is not older than every input; recomputing a
         section histogram can mean reading tens of GB.
+    :param inputs_state: The inputs' key, when the caller has it from stats it already made.
     """
-    if _is_histogram_cache_fresh(histogram_cache_path, cache_inputs, stride):
+    if _is_histogram_cache_fresh(histogram_cache_path, cache_inputs, stride, inputs_state):
         histogram_obj = Histogram.Load(histogram_cache_path)
         if histogram_obj is not None:
             return histogram_obj
@@ -794,12 +801,12 @@ def ensure_histogram_cache(histogram_cache_path: str,
             same_file = os.path.normcase(os.path.abspath(legacy_cache_path)) == \
                 os.path.normcase(os.path.abspath(histogram_cache_path))
             _save_histogram_cache(histogram_obj, histogram_cache_path, cache_inputs, stride,
-                                  write_xml=not same_file)
+                                  write_xml=not same_file, inputs_state=inputs_state)
             return histogram_obj
 
     histogram_obj = calculate_histogram()
     histogram_obj = CleanOutliersFromHistogram(histogram_obj)
-    _save_histogram_cache(histogram_obj, histogram_cache_path, cache_inputs, stride)
+    _save_histogram_cache(histogram_obj, histogram_cache_path, cache_inputs, stride, inputs_state=inputs_state)
     return histogram_obj
 
 
@@ -810,13 +817,15 @@ def GetSectionContrastSettings(section_number: int,
                                histogram_cache_path: str,
                                cache_inputs: Sequence[str] | None = None,
                                histogram_stride: int = 1,
-                               legacy_histogram_cache_path: str | None = None) -> MinMaxGamma:
+                               legacy_histogram_cache_path: str | None = None,
+                               inputs_state: cache_key.CacheInputsState | None = None) -> MinMaxGamma:
     """Resolve section Min/Max/Gamma from overrides and/or AutoLevel on a cached hist.
 
     Always ensures ``Histogram.xml`` is fresh for plotting. When both Min and Max
     are overridden, AutoLevel is not used for contrast values.
 
     :param legacy_histogram_cache_path: See ensure_histogram_cache's legacy_cache_path.
+    :param inputs_state: See ensure_histogram_cache.
     """
     if cache_inputs is None:
         cache_inputs = []
@@ -826,7 +835,8 @@ def GetSectionContrastSettings(section_number: int,
         calculate_histogram=calculate_histogram,
         cache_inputs=cache_inputs,
         stride=histogram_stride,
-        legacy_cache_path=legacy_histogram_cache_path)
+        legacy_cache_path=legacy_histogram_cache_path,
+        inputs_state=inputs_state)
 
     Gamma = 1.0
     override = contrast_map.get(section_number)
@@ -879,8 +889,9 @@ def _noise_cache_path(histogram_cache_path: str) -> str:
 
 
 def _load_fresh_noise_cache(noise_cache_path: str, cache_inputs: Sequence[str],
-                            gains_checksum: str | None = None) -> SectionNoise | None:
-    """Return the cached estimate if its version, inputs and gains match and no input is newer."""
+                            gains_checksum: str | None = None,
+                            inputs_state: cache_key.CacheInputsState | None = None) -> SectionNoise | None:
+    """Return the cached estimate if its version, inputs (``cache_key``) and gains match and no input is newer."""
     if not os.path.exists(noise_cache_path):
         return None
     try:
@@ -892,9 +903,13 @@ def _load_fresh_noise_cache(noise_cache_path: str, cache_inputs: Sequence[str],
             return None
         if meta.get('gains') != gains_checksum:
             return None  # estimated on tiles divided by other gains (or by none)
+        if inputs_state is None:
+            inputs_state = cache_key.cache_inputs_state(cache_inputs)
+        if meta.get('key') != inputs_state.key:
+            return None  # another capture's estimate, or one from before the key existed
         cache_mtime_ns = files.file_mtime_ns(noise_cache_path)
-        input_mtimes_ns = [files.file_mtime_ns(p) for p in cache_inputs if os.path.exists(p)]
-        if input_mtimes_ns and files.is_significantly_newer(max(input_mtimes_ns), cache_mtime_ns):
+        if inputs_state.newest_mtime_ns is not None and \
+                files.is_significantly_newer(inputs_state.newest_mtime_ns, cache_mtime_ns):
             return None
         source_dtype = str(meta['source_dtype'])
         sample_low = meta.get('sample_low')
@@ -919,17 +934,19 @@ def GetSectionNoise(histogram_cache_path: str,
                     num_tiles: int,
                     load_tile: Callable[[int], NDArray],
                     tile_gains_applied: Mapping[int, float] | None = None,
-                    gains_checksum: str | None = None) -> SectionNoise:
+                    gains_checksum: str | None = None,
+                    inputs_state: cache_key.CacheInputsState | None = None) -> SectionNoise:
     """Estimate the section's noise sigma (counts) from evenly sampled tiles, cached beside Histogram.xml.
 
-    The cache holds sigma rather than the step, so changing ``-CrushK`` re-reads no tiles.
+    The cache holds sigma rather than the step, so changing ``-CrushK`` re-reads no tiles. It is used only for the
+    same inputs (``cache_key``); ``inputs_state`` is their key when the caller has it from stats it already made.
     A read-only import directory only costs the cache; the estimate is still returned.
 
     With ``tile_gains_applied`` (gain-first imports) each sampled tile is measured as it will be quantized, divided by
     its gain: sigma, minimum and maximum are in gain-corrected counts.  ``gains_checksum`` keys the cache to those gains.
     """
     noise_cache_path = _noise_cache_path(histogram_cache_path)
-    cached = _load_fresh_noise_cache(noise_cache_path, cache_inputs, gains_checksum)
+    cached = _load_fresh_noise_cache(noise_cache_path, cache_inputs, gains_checksum, inputs_state)
     if cached is not None:
         return cached
 
@@ -959,7 +976,8 @@ def GetSectionNoise(histogram_cache_path: str,
         prettyoutput.Log(f"{no_noise} of {len(sigmas)} sampled tiles have no measurable noise (overexposed, clipped "
                          f"or blank); {consequence}")
     meta = {'version': NOISE_CACHE_VERSION, 'method': noise_crush.SIGMA_METHOD,
-            'inputs': _cache_input_basenames(cache_inputs), 'sigma': noise.sigma,
+            'inputs': _cache_input_basenames(cache_inputs),
+            'key': (inputs_state or cache_key.cache_inputs_state(cache_inputs)).key, 'sigma': noise.sigma,
             'sample_min': noise.sample_min, 'sample_max': noise.sample_max, 'sample_low': noise.sample_low,
             'source_dtype': source_dtype, 'tile_sigmas': sigmas, 'gains': gains_checksum}
     try:
@@ -1229,8 +1247,10 @@ def _gains_cache_path(histogram_cache_path: str) -> str:
 
 
 def _load_fresh_gains_cache(gains_cache_path: str, cache_inputs: Sequence[str], variant: str,
-                            downsample: int) -> ImportTileGains | None:
-    """The cached gains if their inputs, tile geometry (``variant``) and reduction match and no input is newer."""
+                            downsample: int,
+                            inputs_state: cache_key.CacheInputsState | None = None) -> ImportTileGains | None:
+    """The cached gains if their inputs (``cache_key``), tile geometry (``variant``) and reduction match and no input
+    is newer."""
     try:
         with open(gains_cache_path, 'r', encoding='utf-8') as f:
             meta = json.load(f)
@@ -1238,9 +1258,13 @@ def _load_fresh_gains_cache(gains_cache_path: str, cache_inputs: Sequence[str], 
                 meta.get('downsample') != downsample or \
                 list(meta.get('inputs', [])) != _cache_input_basenames(cache_inputs):
             return None
+        if inputs_state is None:
+            inputs_state = cache_key.cache_inputs_state(cache_inputs)
+        if meta.get('key') != inputs_state.key:
+            return None  # another capture's gains, or gains from before the key existed
         cache_mtime_ns = files.file_mtime_ns(gains_cache_path)
-        input_mtimes_ns = [files.file_mtime_ns(p) for p in cache_inputs if os.path.exists(p)]
-        if input_mtimes_ns and files.is_significantly_newer(max(input_mtimes_ns), cache_mtime_ns):
+        if inputs_state.newest_mtime_ns is not None and \
+                files.is_significantly_newer(inputs_state.newest_mtime_ns, cache_mtime_ns):
             return None
         solved = {int(t): float(g) for t, g in meta['gains'].items()}
         saturated = frozenset(int(t) for t in meta['saturated'])
@@ -1279,8 +1303,12 @@ def SolveImportTileGains(histogram_cache_path: str,
                          read_tile: Callable[[int], NDArray],
                          variant: str,
                          downsample: int = IMPORT_GAIN_DOWNSAMPLE,
-                         section_number: int | None = None) -> ImportTileGains:
+                         section_number: int | None = None,
+                         inputs_state: cache_key.CacheInputsState | None = None) -> ImportTileGains:
     """Solve a section's tile gains from the overlaps of its stage placements, cached beside Histogram.xml.
+
+    The cache is used only for the same inputs (``cache_key``); ``inputs_state`` is their key when the caller has it
+    from stats it already made.
 
     ``read_tile(id)`` returns the tile exactly as it will be quantized (cropped and flipped), reduced by ``downsample``
     and in raw counts.  The importer reads every tile of the section anyway to convert it; this is one pass over the
@@ -1293,7 +1321,7 @@ def SolveImportTileGains(histogram_cache_path: str,
     the section's. A cached result therefore also says that every tile of ``cache_inputs`` decoded.
     """
     gains_cache_path = _gains_cache_path(histogram_cache_path)
-    cached = _load_fresh_gains_cache(gains_cache_path, cache_inputs, variant, downsample)
+    cached =_load_fresh_gains_cache(gains_cache_path, cache_inputs, variant, downsample, inputs_state)
     if cached is not None:
         return cached
 
@@ -1352,7 +1380,9 @@ def SolveImportTileGains(histogram_cache_path: str,
                      f"({result.pairs_rejected} rejected, {result.pairs_skipped} without tissue), "
                      f"residual MAD {result.residual_mad:.4f}, gain {values.min():.3f}-{values.max():.3f}{dim}{unpaired}, solved in {elapsed:.0f} s")
     meta = {'version': GAINS_CACHE_VERSION, 'variant': variant, 'downsample': downsample,
-            'inputs': _cache_input_basenames(cache_inputs), 'gains': {str(t): g for t, g in solved.items()},
+            'inputs': _cache_input_basenames(cache_inputs),
+            'key': (inputs_state or cache_key.cache_inputs_state(cache_inputs)).key,
+            'gains': {str(t): g for t, g in solved.items()},
             'residual_mad': gains.residual_mad, 'pairs_used': gains.pairs_used,
             'solve_seconds': round(elapsed, 1), 'tiles_without_pairs': sorted(int(t) for t in result.tiles_without_pairs),
             'saturated': sorted(saturated)}

@@ -6,8 +6,13 @@ import sys
 
 import nornir_buildmanager.importers
 import nornir_buildmanager.importers.serialemlog
+from nornir_buildmanager.importers import cache_key
 from nornir_shared import files
 import nornir_shared.prettyoutput as prettyoutput
+
+#: Keys of the dict ``PickleSave`` writes: the parsed object and the SHA-256 of the file it was parsed from.
+_PICKLE_OBJECT_KEY = 'object'
+_PICKLE_SOURCE_DIGEST_KEY = 'source_sha256'
 
 
 def get_import_cache_path(source_path: str) -> str:
@@ -171,9 +176,12 @@ def TryAddLogs(containerObj, InputPath, logger):
 
 
 def PickleLoad(logfullPath, version_func):
-    """
-    :param logfullPath:
-    :param version_func:
+    """Load the parsed form of *logfullPath* (an .idoc or .log) cached by ``PickleSave``, or None.
+
+    The pickle holds the SHA-256 of the file it was parsed from and is used only for a file with the same contents:
+    under ``NORNIR_IMPORT_CACHE_PATH`` another capture imported from the same path finds this capture's pickle.
+    A pickle without the hash (written before it was stored) is removed and parsed again.
+    :param version_func: Raises OldVersionException for an object from an older parser
     """
 
     obj = None
@@ -185,9 +193,14 @@ def PickleLoad(logfullPath, version_func):
 
     try:
         with open(picklePath, 'rb') as filehandle:
-            obj = pickle.load(filehandle)
+            stored = pickle.load(filehandle)
 
-            version_func(obj)  # Should raise OldVersionException if the file is stale
+        if not isinstance(stored, dict) or stored.get(_PICKLE_SOURCE_DIGEST_KEY) != \
+                cache_key.source_digest(logfullPath):
+            raise nornir_buildmanager.importers.OldVersionException(
+                f"{picklePath} was not parsed from the current {os.path.basename(logfullPath)}")
+        obj = stored[_PICKLE_OBJECT_KEY]
+        version_func(obj)  # Should raise OldVersionException if the file is stale
             # if obj.__SerialEMLogVersion != SerialEMLog._SerialEMLog__ObjVersion():
             #    raise OldVersionException("Version mismatch in pickled file: " + picklePath)
     except nornir_buildmanager.importers.OldVersionException as e:
@@ -214,12 +227,14 @@ def PickleLoad(logfullPath, version_func):
 
 
 def PickleSave(obj, logfullPath):
+    """Cache *obj*, parsed from *logfullPath*, with the hash of that file (see ``PickleLoad``)."""
     picklePath = get_import_cache_path(logfullPath) + ".pickle"
 
     try:
+        stored = {_PICKLE_SOURCE_DIGEST_KEY: cache_key.source_digest(logfullPath), _PICKLE_OBJECT_KEY: obj}
         os.makedirs(os.path.dirname(picklePath), exist_ok=True)
         with open(picklePath, 'wb') as filehandle:
-            pickle.dump(obj, filehandle)
+            pickle.dump(stored, filehandle)
     except Exception as e:
         prettyoutput.Log(str.format("Could not cache {0}: {1}", picklePath, str(e)))
         try:

@@ -63,6 +63,7 @@ from nornir_imageregistration import image_stats, io_retry
 from nornir_imageregistration.files import mosaicfile
 from nornir_imageregistration.mosaic import Mosaic
 
+from nornir_buildmanager.importers import cache_key
 import nornir_buildmanager.importers.find as find
 import nornir_buildmanager.importers.serialem_utils as serialem_utils
 from nornir_buildmanager.importers.serialemlog import SerialEMLog
@@ -254,11 +255,13 @@ class SerialEMIDocImport:
     @staticmethod
     def SolveGains(IDocData, tile_numbers: Sequence[int], source_tile_list: Sequence[str],
                    cache_inputs: Sequence[str], flip: bool, histogram_cache_path: str,
-                   section_number: int) -> shared.ImportTileGains:
+                   section_number: int,
+                   inputs_state: cache_key.CacheInputsState | None = None) -> shared.ImportTileGains:
         """Brightness gain of each tile from the overlaps of its Stage placement, before any tile is quantized.
 
         The placements are those the Stage mosaic will have (a scratch mosaic is written with the same flip); tiles are
         read as the import will convert them and reduced by ``shared.IMPORT_GAIN_DOWNSAMPLE`` for the strip statistics.
+        ``inputs_state`` is the key of ``cache_inputs`` (``cache_key``), when the caller has it.
         """
         entries = {f"{nornir_buildmanager.templates.Current.TileCoordFormat % number}.png": tile.PieceCoordinates[0:2]
                    for number, tile in zip(tile_numbers, IDocData.tiles)}
@@ -280,7 +283,8 @@ class SerialEMIDocImport:
 
         try:
             return shared.SolveImportTileGains(histogram_cache_path, cache_inputs, placements, read_tile,
-                                               f"flip{int(flip)}", section_number=section_number)
+                                               f"flip{int(flip)}", section_number=section_number,
+                                               inputs_state=inputs_state)
         except shared.UndecodableTilesError as e:
             raise shared.UndecodableTilesError({source_by_number[n]: error for n, error in e.errors.items()}) from e
 
@@ -468,6 +472,9 @@ class SerialEMIDocImport:
             return
 
         source_tile_list = [os.path.join(section_source_dir, t.Image) for t in IDocData.tiles]
+        cache_inputs = source_tile_list + [idocFileFullPath]
+        # The key that ties this section's caches to this capture, from the stats RemoveMissingTiles just made.
+        cache_inputs_state = cache_key.cache_inputs_state(cache_inputs, getattr(IDocData, 'tile_stats', None))
 
         # Crushed imports read no histogram first (James, 2026-11-05): the noise sample sets the step and depth,
         # the code histogram is accumulated while the tiles are converted, and no contrast is recorded or applied.
@@ -479,13 +486,13 @@ class SerialEMIDocImport:
         if not NoCrush and ImageBpp > 8:
             crush_k = nornir_imageregistration.noise_crush.DEFAULT_CRUSH_K if CrushK is None else float(CrushK)
             gain_first = shared.GainFirstAllowed(channelObj)
-            noise_cache_inputs = source_tile_list + [idocFileFullPath]
+            noise_cache_inputs = cache_inputs
             load_tile = lambda i: _load_raw_tile_checked(source_tile_list[i])
             reused = None
             if gain_first:
                 # Always known (from the cache on a restart), so tiles made with other gains are crushed again.
                 import_gains = cls.SolveGains(IDocData, tile_numbers, source_tile_list, noise_cache_inputs, Flip,
-                                              histogram_cache_path, SectionNumber)
+                                              histogram_cache_path, SectionNumber, inputs_state=cache_inputs_state)
                 gains_changed = shared.CleanCrushedFilterIfGainsChanged(channelObj, import_gains.checksum, logger)
                 reused = shared.ExistingGainFirstParams(channelObj, CrushK)
             if reused is not None:
@@ -495,11 +502,12 @@ class SerialEMIDocImport:
                     shared.GetSectionNoise(histogram_cache_path, noise_cache_inputs, len(source_tile_list), load_tile,
                                            tile_gains_applied={i: import_gains.applied(n)
                                                                for i, n in enumerate(tile_numbers)},
-                                           gains_checksum=import_gains.checksum),
+                                           gains_checksum=import_gains.checksum, inputs_state=cache_inputs_state),
                     None, k=crush_k)
             else:
                 requested_crush = shared.SectionCrushParams(
-                    shared.GetSectionNoise(histogram_cache_path, noise_cache_inputs, len(source_tile_list), load_tile),
+                    shared.GetSectionNoise(histogram_cache_path, noise_cache_inputs, len(source_tile_list), load_tile,
+                                           inputs_state=cache_inputs_state),
                     None, k=crush_k)
             FilterName = shared.CRUSHED_FILTER_NAME
 
@@ -524,8 +532,9 @@ class SerialEMIDocImport:
                     progress_task_key="import_idoc:histogram",
                     progress_name=f"Import histogram {SectionNumber}"),
                 histogram_cache_path=histogram_cache_path,
-                cache_inputs=source_tile_list + [idocFileFullPath],
-                histogram_stride=import_hist_stride)
+                cache_inputs=cache_inputs,
+                histogram_stride=import_hist_stride,
+                inputs_state=cache_inputs_state)
 
             ActualMosaicMax = np.around(contrast_settings.max)
             ActualMosaicMin = np.around(contrast_settings.min)
@@ -639,9 +648,9 @@ class SerialEMIDocImport:
                 source_gains = None
                 if gain_first:
                     if import_gains is None:
-                        import_gains = cls.SolveGains(IDocData, tile_numbers, source_tile_list,
-                                                      source_tile_list + [idocFileFullPath], Flip,
-                                                      histogram_cache_path, SectionNumber)
+                        import_gains = cls.SolveGains(IDocData, tile_numbers, source_tile_list, cache_inputs, Flip,
+                                                      histogram_cache_path, SectionNumber,
+                                                      inputs_state=cache_inputs_state)
                     source_gains = {source: (import_gains.applied(n), import_gains.solved_gain(n))
                                     for source, n in zip(source_tile_list, tile_numbers)}
                 crush_stats = shared.CrushTiles(SourceToMissingTargetMap, crush_params, flip=Flip,
@@ -657,9 +666,9 @@ class SerialEMIDocImport:
                 # Each raw tile is divided by its gain, then the unchanged stretch (same histogram, cutoffs and
                 # CameraBpp). The gain goes through the CPU conversion; the batched GPU path has no per-tile gain.
                 if import_gains is None:
-                    import_gains = cls.SolveGains(IDocData, tile_numbers, source_tile_list,
-                                                  source_tile_list + [idocFileFullPath], Flip,
-                                                  histogram_cache_path, SectionNumber)
+                    import_gains = cls.SolveGains(IDocData, tile_numbers, source_tile_list, cache_inputs, Flip,
+                                                  histogram_cache_path, SectionNumber,
+                                                  inputs_state=cache_inputs_state)
                 shared.SetLegacyGainFirstAttributes(filterObj, import_gains.checksum)
                 yield filterObj
                 nornir_imageregistration.ConvertImagesInDict(
@@ -1299,22 +1308,25 @@ def _raise_if_undecodable(paths: Sequence[str]) -> None:
         raise shared.UndecodableTilesError(errors)
 
 
-def _source_tile_state(full_path: str) -> str:
-    """Whether a source tile is on disk and its header names an image format (only the header is read).
+def _source_tile_state(full_path: str) -> tuple[str, os.stat_result | None]:
+    """Whether a source tile is on disk and its header names an image format (only the header is read), and the
+    tile's ``os.stat`` when it is: the import cache key (``cache_key``) uses it rather than stat the tile again.
 
     Transient share errors are retried as tile reads are (``noise_crush.load_raw_tile``); any other OS error
     propagates, since it says nothing about the file itself.
     """
-    if not os.path.exists(full_path):
-        return _TILE_MISSING
+    try:
+        stat = os.stat(full_path)
+    except OSError:
+        return _TILE_MISSING, None
     try:
         io_retry.call_with_io_retry(
             lambda: _open_tile_header(full_path),
             attempts=nornir_imageregistration.noise_crush.RAW_READ_ATTEMPTS,
             base_delay=nornir_imageregistration.noise_crush.RAW_READ_BASE_DELAY, description=full_path)
     except PIL.UnidentifiedImageError:
-        return _TILE_UNREADABLE
-    return _TILE_OK
+        return _TILE_UNREADABLE, None
+    return _TILE_OK, stat
 
 
 class IDoc:
@@ -1386,18 +1398,21 @@ class IDoc:
         """
         known = frozenset(known_undecodable)
 
-        def state(tile: IDocTileData) -> str:
+        def state(tile: IDocTileData) -> tuple[str, os.stat_result | None]:
             if tile.Image in known:
-                return _TILE_UNREADABLE
+                return _TILE_UNREADABLE, None
             return _source_tile_state(os.path.join(path, tile.Image))
 
         with nornir_pools.InstrumentedThreadPoolExecutor('idoc-tiles') as executor:
-            results = executor.map(lambda tile: (tile, state(tile)), self.tiles, chunksize=5)
+            results = executor.map(lambda tile: (tile, *state(tile)), self.tiles, chunksize=5)
 
         results = list(results)
-        missing = [tile.Image for (tile, state) in results if state == _TILE_MISSING]
-        unreadable = [tile.Image for (tile, state) in results if state == _TILE_UNREADABLE]
-        self.tiles = [tile for (tile, state) in results if state == _TILE_OK]
+        missing = [tile.Image for (tile, state, _) in results if state == _TILE_MISSING]
+        unreadable = [tile.Image for (tile, state, _) in results if state == _TILE_UNREADABLE]
+        self.tiles = [tile for (tile, state, _) in results if state == _TILE_OK]
+        #: The stat of each tile kept, by full path, for the import cache key (``cache_key.cache_inputs_state``).
+        self.tile_stats = {os.path.join(path, tile.Image): stat for (tile, state, stat) in results
+                           if state == _TILE_OK and stat is not None}
 
         if unreadable:
             shown = ', '.join(unreadable[:10])
