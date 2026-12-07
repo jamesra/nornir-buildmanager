@@ -13,9 +13,11 @@ answers three questions per file, without importing anything:
    ``Mosaic.TranslateToZeroOrigin``, so it is reported but not counted as a
    change. Only a section with mixed-sign stage coordinates moves its tiles
    relative to each other, and that is what gates a reimport.
-3. **FlipList** - is there a ``FlipList.txt`` naming this section? Unlisted
-   sections keep the historical baseline flip; listed sections now invert it,
-   which is the one change that alters a section that imports correctly today.
+3. **FlipList** - is there a ``FlipList.txt`` naming this section? MRC import
+   does not apply FlipList.txt: every section, listed or not, keeps the
+   historical baseline flip (``flip_ud_for_section``), so this check reports the
+   list but cannot find a change today. It would if MRC import starts honouring
+   the list.
 
 Exit code is 0 when no file can change, 2 when at least one can, so it can gate
 a reimport.
