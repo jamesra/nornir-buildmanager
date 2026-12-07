@@ -3530,12 +3530,7 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                         failed_tiles.append(f"{t.inputFile} -> {os.path.join(OutputTileDir, t.filename)}: "
                                             f"exit code {t.returncode}")
                         DestIsValid.discard(t.filename)
-                        prettyoutput.LogErr(
-                            '\n*** Suspected bad input file to pyramid, deleting the source image.  Rerun scripts to attempt adding the file again.\n')
-                        try:
-                            os.remove(t.inputFile)
-                        except OSError:
-                            pass
+                        # The source is deleted below only if it is proven corrupt.
                 else:
                     try:
                         t.wait()  # We do this to ensure any exceptions are raised
@@ -3558,7 +3553,14 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                     # "level is complete" check (it samples one tile) would accept.
                     with contextlib.suppress(FileNotFoundError):
                         os.remove(os.path.join(OutputTileDir, t.filename))
-                    if not nornir_shared.images.IsValidImage(t.inputFile):
+                    # Delete the source only when it is proven corrupt. A source that could not be read (ENOMEM,
+                    # an SMB timeout) is kept: the level fails naming it, and the next run reads it again.
+                    try:
+                        source_is_valid = nornir_shared.images.IsValidImageOrRaise(t.inputFile)
+                    except OSError as e:
+                        source_is_valid = True
+                        failed_tiles.append(f"{t.inputFile}: kept, could not be read to check it: {e}")
+                    if not source_is_valid:
                         prettyoutput.LogErr(
                             '\n*** Suspected bad input file to pyramid, deleting the source image.  Rerun scripts to attempt adding the file again.\n')
                         try:

@@ -6,11 +6,14 @@ Assemble later hit as a missing tile (Docs RC, prod-1.7.36, 2026-12).
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import tempfile
+from unittest import mock
 
 import nornir_imageregistration
+import nornir_shared.images
 import numpy as np
 import pytest
 
@@ -83,3 +86,24 @@ def test_failed_shrink_fails_naming_the_tile(volume_dir: str) -> None:
     # The other tiles of the level were still written; the failed one was not.
     level_dir = os.path.join(filter_node.TilePyramid.FullPath, '002')
     assert sorted(os.listdir(level_dir)) == ['000.png', '001.png', '003.png']
+
+
+def test_source_that_cannot_be_read_is_kept(volume_dir: str) -> None:
+    """The check before deleting a source tile hits a read error: the tile is kept and the section fails.
+
+    It used to be deleted whenever IsValidImage was False, which a transient ENOMEM or SMB timeout also gives.
+    """
+    filter_node = _pyramid(volume_dir)
+    source = os.path.join(filter_node.TilePyramid.FullPath, '001', '002.png')
+    with open(source, 'wb') as f:
+        f.write(b'not an image')  # the shrink in the worker fails on it
+
+    def enomem(*args, **kwargs):
+        raise OSError(errno.ENOMEM, 'Cannot allocate memory')
+
+    # Only this process's reads fail: the check before deleting runs here, the shrinks in pool workers.
+    with mock.patch.object(nornir_shared.images.Image, 'open', enomem), pytest.raises(RuntimeError) as excinfo:
+        tile_ops.BuildTilePyramids(PyramidNode=filter_node.TilePyramid, Levels=[1, 2])
+
+    assert os.path.exists(source)
+    assert f"{source}: kept, could not be read" in str(excinfo.value)
