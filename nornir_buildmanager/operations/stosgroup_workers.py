@@ -139,6 +139,13 @@ def linear_blend_stos_file(input_path: str,
     if isinstance(transform_obj, nornir_imageregistration.IControlPoints):
         output_transform = nornir_imageregistration.transforms.LoadTransform(
             loaded_output_stos.Transform)  # type: ignore[arg-type]
+        if not isinstance(output_transform, nornir_imageregistration.IControlPoints):
+            # min_blend 1 returns the rigid fit itself. Viking reads only control-point (and Rigid2D) stos
+            # transforms, so write the rigid fit at the input's control points, keeping its mesh or grid type.
+            output_transform = nornir_imageregistration.transforms.utils.BlendTransforms(
+                transform_obj, output_transform, min_blend=1.0)
+            loaded_output_stos.Transform = output_transform.ToITKString()
+            transform_changed = True
         inv_corr_after = nornir_imageregistration.transforms.utils.estimate_inverse_map_y_correlation(
             output_transform)
         before_targets = nornir_imageregistration.transforms.utils._as_numpy_points(

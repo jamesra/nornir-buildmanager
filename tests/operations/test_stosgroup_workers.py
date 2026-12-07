@@ -5,8 +5,10 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
+import nornir_imageregistration
+import nornir_imageregistration.transforms
+import numpy as np
 import pytest
-
 from nornir_buildmanager.operations import stosgroup_workers
 from nornir_imageregistration.files import stosfile
 
@@ -158,3 +160,46 @@ def test_run_bounded_stos_jobs_respects_max_in_flight() -> None:
     results = list(stosgroup_workers.run_bounded_stos_jobs(pool, jobs, max_in_flight=2))
     assert len(results) == 4
     assert pool.peak <= 2
+
+
+def _write_mesh_stos(fixture_stos: Path, dest: Path) -> None:
+    """Write a copy of the fixture with a slightly warped 3x3 mesh transform."""
+    loaded = stosfile.StosFile.Load(str(fixture_stos))
+    ys, xs = np.meshgrid(np.linspace(0, 400, 3), np.linspace(0, 400, 3), indexing='ij')
+    source = np.column_stack((ys.ravel(), xs.ravel()))
+    rng = np.random.default_rng(7)
+    target = source + np.array([20.0, -15.0]) + rng.normal(0, 3.0, source.shape)
+    mesh = nornir_imageregistration.transforms.MeshWithRBFFallback(np.hstack((target, source)))
+    loaded.Transform = mesh.ToITKString()
+    loaded.Save(str(dest))
+
+
+@pytest.mark.parametrize('min_blend,max_blend', [(1.0, 1.0), (0.05, None)])
+def test_linear_blend_stos_file_keeps_control_points(fixture_stos: Path, tmp_path: Path,
+                                                     min_blend: float, max_blend: float | None) -> None:
+    """A full rigid blend (min_blend 1) is written as the input's control-point type, not a rigid transform."""
+    mesh_stos = tmp_path / 'mesh.stos'
+    _write_mesh_stos(fixture_stos, mesh_stos)
+    output_path = tmp_path / 'blended.stos'
+    stosgroup_workers.linear_blend_stos_file(
+        str(mesh_stos),
+        str(output_path),
+        min_blend=min_blend,
+        travel_limit=None,
+        ignore_rotation=False,
+        reblend_iterations=1,
+        reblend_tolerance=0.5,
+        max_blend=max_blend,
+    )
+    output = nornir_imageregistration.transforms.LoadTransform(stosfile.StosFile.Load(str(output_path)).Transform)
+    assert isinstance(output, nornir_imageregistration.IControlPoints)
+    assert stosfile.StosFile.Load(str(output_path)).Transform.startswith('MeshTransform_double_2_2')
+    if min_blend == 1.0:
+        to_numpy = nornir_imageregistration.EnsureNumpyArray
+        source = to_numpy(output.SourcePoints)
+        # Every output control point lies on one similarity transform: the warp is gone.
+        rigid = nornir_imageregistration.transforms.converters.ConvertControlPointsToRigidTransformForBlend(output)
+        np.testing.assert_allclose(to_numpy(output.TargetPoints), to_numpy(rigid.Transform(source)), atol=0.05)
+        input_targets = to_numpy(nornir_imageregistration.transforms.LoadTransform(
+            stosfile.StosFile.Load(str(mesh_stos)).Transform).TargetPoints)
+        assert not np.allclose(input_targets, to_numpy(output.TargetPoints), atol=0.5)
