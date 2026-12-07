@@ -533,19 +533,19 @@ class PipelineManager:
 
     @classmethod
     def _AddParserDescription(cls, PipelineNode, parser):
+        """Set the parser's description and epilog from a Pipeline element.
+
+        The description is the Description attribute, or the Help attribute when the pipeline has no Description,
+        so ``nornir-build help <Pipeline>`` and ``<Pipeline> -h`` always say what the pipeline does.
+        """
 
         if PipelineNode is None:
             return
 
-        # print str(PipelineNode.attrib)
-
-        # parser.prog = PipelineNode.attrib['Name'];
-
-        if 'Help' in PipelineNode.attrib:
-            parser.help = PipelineNode.attrib['Help']
-
         if 'Description' in PipelineNode.attrib:
             parser.description = PipelineNode.attrib['Description']
+        elif 'Help' in PipelineNode.attrib:
+            parser.description = PipelineNode.attrib['Help']
 
         if 'Epilog' in PipelineNode.attrib:
             parser.epilog = PipelineNode.attrib['Epilog']
