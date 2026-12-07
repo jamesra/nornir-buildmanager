@@ -5953,7 +5953,10 @@ def _prepare_stos_to_mosaic_output(StosTransformNode: TransformNode | None, tran
             except FileNotFoundError:
                 pass
     else:
-        if not OutputTransformNode.InputMosaicTransformChecksum == transform_node.Checksum:
+        # An output that records a stos input was composed in another frame (this section was a mapped section
+        # under an earlier center), so it is not a copy of the mosaic even when the mosaic is unchanged.
+        if (OutputTransformNode.HasInputTransform
+                or OutputTransformNode.InputMosaicTransformChecksum != transform_node.Checksum):
             try:
                 os.remove(OutputTransformNode.FullPath)
             except FileNotFoundError:
@@ -6233,7 +6236,11 @@ def BuildChannelMosaicToVolumeTransform(stos_map_node: StosMapNode,
 
     stos_transforms: list[TransformNode | None]
     SectionMappingNode = stos_group_node.GetSectionMapping(MappedSectionNumber)
-    if SectionMappingNode is None:
+    # The center is the volume's frame: its mosaic is copied. A center that was a mapped section under an earlier
+    # center can still have a section mapping here; filtering it by the (empty) controls kept no transform, so its
+    # output from the old frame was never rebuilt (Docs RC, prod-1.7.36, 2026-12-07: 696, then 694, kept it).
+    if SectionMappingNode is None or (len(ControlSectionNumbers) == 0
+                                      and MappedSectionNumber == stos_map_node.CenterSection):
         stos_transforms = [None]
     else:
         stos_transforms = [stostransform for stostransform in SectionMappingNode.Transforms
@@ -6253,6 +6260,8 @@ def BuildChannelMosaicToVolumeTransform(stos_map_node: StosMapNode,
         if stostransform is None:
             # No transform, copy transform directly
             shutil.copyfile(transform_node.FullPath, OutputTransformNode.FullPath)
+            OutputTransformNode.SetTransform(None)
+            OutputTransformNode.ResetChecksum()
             OutputTransformNode.InputMosaicTransformChecksum = transform_node.Checksum
         else:
             jobs.append(_MosaicToVolumeJob(stostransform, transform_node, OutputTransformNode))

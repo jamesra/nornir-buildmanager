@@ -14,6 +14,11 @@ from typing import cast
 import nornir_imageregistration
 import numpy as np
 import pytest
+from nornir_imageregistration import mosaic
+from nornir_imageregistration.files import stosfile
+from nornir_imageregistration.grid_subdivision import ITKGridDivision
+from nornir_imageregistration.transforms.gridwithrbffallback import GridWithRBFFallback
+
 from nornir_buildmanager import build
 from nornir_buildmanager.operations import block as block_ops
 from nornir_buildmanager.volumemanager import (
@@ -27,12 +32,12 @@ from nornir_buildmanager.volumemanager import (
     VolumeManager,
     XContainerElementWrapper,
 )
-from nornir_imageregistration.files import stosfile
 
 SLICE_TO_VOLUME = ['SliceToVolume', '-InputGroup', 'Grid', '-Downsample', '16', '-OutputGroup', 'SliceToVolume',
                    '-InputMap', 'FinalStosMap', '-NoLinearBlend']
 LINEARIZE = ['LinearizeVolume', '-InputGroup', 'SliceToVolume', '-InputDownsample', '16',
              '-OutputGroup', 'SliceToVolumeLinear', '-workers', '1']
+MOSAIC_TO_VOLUME = ['MosaicToVolume', '-InputDownsample', '16']
 OLD_PAIRS = [(1, 2), (3, 2), (4, 3), (5, 4)]  # (mapped, control), center 2
 NEW_PAIRS = [(1, 2), (2, 3), (3, 4), (5, 4)]  # center 4: 3 now has controls 2 (old) and 4 (new)
 
@@ -71,6 +76,18 @@ def _add(group: StosGroupNode, mapped: int, control: int, transform_type: str,
     overlay.Type = 'Overlay_' + transform_type
     overlay.SetTransform(node)
     return node
+
+
+def _add_mosaic(channel: ChannelNode, number: int) -> None:
+    """Give ``channel`` a one-tile Grid mosaic, offset per section so each file differs."""
+    tile_grid = GridWithRBFFallback(ITKGridDivision(
+        source_shape=(100, 100), cell_size=(32, 32), grid_spacing=(32, 32),
+        transform=nornir_imageregistration.transforms.Rigid(target_offset=(10.0 * number, 5.0 * number))))
+    node = TransformNode.Create('Grid', 'Grid', 'Grid.mosaic')
+    channel.AddChild(node)
+    os.makedirs(os.path.dirname(node.FullPath), exist_ok=True)
+    mosaic.Mosaic({'tile.png': tile_grid}).ToMosaicFile().Save(node.FullPath)
+    node.ResetChecksum()
 
 
 def _register(block: BlockNode, pairs: list[tuple[int, int]], shift: float) -> None:
@@ -124,26 +141,38 @@ def _files(volume_dir: str, group: str) -> dict[str, tuple[str, int]]:
     return result
 
 
-@pytest.fixture
-def volume_dir(tmp_path) -> str:
-    """Sections 1-5 registered and built with center 2, then registered again for center 4."""
-    path = os.path.join(str(tmp_path), 'vol')
+def _create_volume(path: str, mosaics: bool = False) -> None:
+    """Sections 1-5 registered with center 2; with ``mosaics``, each section's channel has a Grid mosaic."""
     volume = cast(XContainerElementWrapper, VolumeManager.Load(path, Create=True))
     _, block = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
     for number in (1, 2, 3, 4, 5):
         _, section = block.UpdateOrAddChildByAttrib(SectionNode.Create(number), 'Number')
         _, channel = section.UpdateOrAddChildByAttrib(ChannelNode.Create('TEM'), 'Name')
         channel.UpdateOrAddChildByAttrib(FilterNode.Create('Leveled'), 'Name')
+        if mosaics:
+            _add_mosaic(channel, number)
     _register(block, OLD_PAIRS, 0)
     _set_map(block, 2, OLD_PAIRS)
     VolumeManager.Save(volume)
-    _stages(path)
 
+
+def _move_center(path: str, center: int, pairs: list[tuple[int, int]]) -> None:
+    """Register the pairs center 4 needs (AlignSections and refine) and save the map with ``center``."""
     volume = VolumeManager.Load(path)
     block = volume.find('Block')
-    _register(block, [(2, 3), (3, 4)], 7)  # AlignSections and refine add the pairs the new center needs
-    _set_map(block, 4, NEW_PAIRS)
+    if center == 4:
+        _register(block, [(2, 3), (3, 4)], 7)
+    _set_map(block, center, pairs)
     VolumeManager.Save(volume)
+
+
+@pytest.fixture
+def volume_dir(tmp_path) -> str:
+    """Sections 1-5 registered and built with center 2, then registered again for center 4."""
+    path = os.path.join(str(tmp_path), 'vol')
+    _create_volume(path)
+    _stages(path)
+    _move_center(path, 4, NEW_PAIRS)
     return path
 
 
@@ -212,6 +241,54 @@ def test_scale_and_linear_keep_slice_to_slice_outputs(volume_dir: str) -> None:
     _add(grid1, 1, 5, 'Grid', None, 0)  # a control Grid16 does not have for section 1
     assert not block_ops._clean_outputs_without_input('ScaleStosGroup', grid16, grid1)
     assert _pairs_in(grid1) == {'T3-2', 'T1-5'}
+
+
+def _volume_mosaics(volume_dir: str) -> dict[int, dict[str, bytes]]:
+    """Per section, the bytes of its Grid mosaic and its ChannelToVolume outputs."""
+    result = {}
+    for number in (1, 2, 3, 4, 5):
+        folder = os.path.join(volume_dir, 'TEM', f'{number:04d}', 'TEM')
+        result[number] = {}
+        for name in ('Grid.mosaic', 'ChannelToVolume_Untranslated.mosaic', 'ChannelToVolume.mosaic'):
+            with open(os.path.join(folder, name), 'rb') as f:
+                result[number][name] = f.read()
+    return result
+
+
+def _center_mosaic_is_its_own(volume_dir: str, center: int) -> dict[int, dict[str, bytes]]:
+    """Run SliceToVolume and MosaicToVolume; the center's untranslated volume mosaic is a copy of its own."""
+    _run(volume_dir, *SLICE_TO_VOLUME)
+    _run(volume_dir, *MOSAIC_TO_VOLUME)
+    built = _volume_mosaics(volume_dir)
+    assert built[center]['ChannelToVolume_Untranslated.mosaic'] == built[center]['Grid.mosaic'], center
+    for number in set(built) - {center}:
+        assert built[number]['ChannelToVolume_Untranslated.mosaic'] != built[number]['Grid.mosaic'], number
+    return built
+
+
+def test_center_change_copies_new_center_mosaic(tmp_path) -> None:
+    """After a center change the new center's volume mosaic is its own mosaic, not one built in the old frame.
+
+    Docs RC, prod-1.7.36 (2026-12-07), sections 690-698: after -Center 694 -> 696, section 696 kept the
+    ChannelToVolume mosaic composed with its old transform to 695; on the move back 694 was off by 5.75 grey levels.
+    The center still had a section mapping in SliceToVolume16 from when it was mapped, so no transform matched it
+    and its old output was never rebuilt.
+    """
+    path = os.path.join(str(tmp_path), 'vol')
+    _create_volume(path, mosaics=True)
+    _center_mosaic_is_its_own(path, 2)
+
+    _move_center(path, 4, NEW_PAIRS)
+    _center_mosaic_is_its_own(path, 4)
+
+    _move_center(path, 2, OLD_PAIRS)
+    _center_mosaic_is_its_own(path, 2)
+
+    # The outputs, deleted by hand, are built again.
+    for number in (1, 2, 3, 4, 5):
+        for name in ('ChannelToVolume_Untranslated.mosaic', 'ChannelToVolume.mosaic'):
+            os.remove(os.path.join(path, 'TEM', f'{number:04d}', 'TEM', name))
+    _center_mosaic_is_its_own(path, 2)
 
 
 def _pairs_in(group: StosGroupNode) -> set[str]:
