@@ -10,6 +10,7 @@ import os
 import shutil
 
 import nornir_buildmanager.volumemanager
+from nornir_buildmanager.exceptions import NornirUserException
 from nornir_imageregistration.files import stosfile
 
 
@@ -24,13 +25,21 @@ def CreateStosGroup(GroupName, BlockNode, Downsample, **kwargs):
 
 
 def RemoveStosGroup(GroupName: str, BlockNode, Downsample, **kwargs):
+    """Remove the stos group named ``GroupName`` at ``Downsample``.
+
+    The pipeline builds ``GroupName`` from ``-StosGroup`` and ``-Downsample`` (Grid + 16 = Grid16). A name that
+    matches no group raises, listing the groups that exist, so a wrong ``-Downsample`` does not pass silently.
+    """
     removed = BlockNode.RemoveStosGroup(GroupName, Downsample)
     if removed:
         print("Removed Stos group {0} with transforms downsampled by {1}".format(GroupName, str(Downsample)))
         return BlockNode
-    else:
-        print("Stos group {0} did not exist".format(GroupName))
-        return None
+
+    existing = sorted(f"{sg.Name} (-Downsample {sg.Downsample:g})" for sg in BlockNode.StosGroups)
+    raise NornirUserException(
+        f"Stos group {GroupName} with downsample {Downsample} does not exist in block {BlockNode.Name}. "
+        "The group name is -StosGroup followed by -Downsample (e.g. -StosGroup Grid -Downsample 16 removes Grid16). "
+        f"Existing stos groups: {', '.join(existing) if existing else 'none'}")
 
 
 def ListStosGroups(BlockNode, **kwargs):
