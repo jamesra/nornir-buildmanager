@@ -662,3 +662,42 @@ def test_about_xml_root_mismatch_is_logged(tmp_path, caplog: pytest.LogCaptureFi
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert 'Name="Other"' in warnings[0] and '"V"' in warnings[0] and 'skipped' in warnings[0]
+
+
+def _export_with_about(temp_dir: str, about: str | None, host: str | None = None) -> ETree.Element:
+    """CreateVikingXML on a one-section volume in ``temp_dir/vol``, with ``about`` as its About.xml (None: no file)."""
+    about_path = os.path.join(temp_dir, 'vol', 'About.xml')
+    if os.path.exists(about_path):
+        os.remove(about_path)
+    if about is not None:
+        os.makedirs(os.path.dirname(about_path), exist_ok=True)
+        _write_text(about_path, about)
+    return _create_with_host(temp_dir, host, None)
+
+
+def _logged_no_volume_path(caplog: pytest.LogCaptureFixture) -> bool:
+    return any('has no volume path' in r.getMessage() for r in caplog.records)
+
+
+def test_an_about_xml_path_is_the_volume_url_over_the_previous_export(tmp_path,
+                                                                      caplog: pytest.LogCaptureFixture) -> None:
+    """A path in About.xml counts as the volume URL: no "no volume path" message, and the previous export's path
+    does not overwrite it (Docs RC, 2026-12-06)."""
+    _export_with_about(str(tmp_path), None, host='http://old.example/v')
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        root = _export_with_about(str(tmp_path), '<Volume path="http://about.example/v"/>')
+    assert root.attrib.get('path') == 'http://about.example/v'
+    assert not _logged_no_volume_path(caplog)
+
+
+def test_no_volume_path_is_logged_only_when_there_is_none(tmp_path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO):
+        root = _export_with_about(str(tmp_path), None)
+    assert 'path' not in root.attrib
+    assert _logged_no_volume_path(caplog)
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        _export_with_about(str(tmp_path), '<Volume path="http://about.example/v"/>')
+    assert not _logged_no_volume_path(caplog)

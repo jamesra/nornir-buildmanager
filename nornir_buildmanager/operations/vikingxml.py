@@ -1061,6 +1061,10 @@ def CopyNewAttributes(volumeElement, aboutElement):
 def UpdateVolumePath(volumeElement, aboutElement, relPath):
     """
     Special case for updating the root element Volume path
+
+    A ``host`` is joined with the volume's path below the About.xml. Without a host, an About.xml ``path`` is the
+    volume URL as given: it was copied into the file but not returned, so "has no volume path" was logged and a
+    previous export's path overwrote it (Docs RC, 2026-12-06). Returns the URL set, or None.
     """
     if not aboutElement.hasAttributes():
         return
@@ -1077,6 +1081,11 @@ def UpdateVolumePath(volumeElement, aboutElement, relPath):
             PathURL = url_join(attribute.value, relPath)
             volumeElement.setAttribute("path", PathURL)
             return PathURL
+
+    for name, value in attributeMap.items():
+        if name.lower() == 'path' and value:
+            volumeElement.setAttribute(name, value)
+            return value
 
 
 def url_join(*args):
