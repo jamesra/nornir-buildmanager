@@ -7,9 +7,13 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
+from nornir_imageregistration.files import stosfile
+
 from nornir_buildmanager.operations.transform_refine_orchestrator import (
     TransformRefineOrchestrator,
 )
+
+_STOS_TEXT = "control.png\nmapped.png\n0\n0\n1 1 1 1\n1 1 1 1\nRigid2DTransform_double_2_2 vp 3 0 0 0 fp 3 0 0 0\n"
 
 
 class TestTransformRefineOrchestrator(unittest.TestCase):
@@ -59,6 +63,29 @@ class TestTransformRefineOrchestrator(unittest.TestCase):
                 input_node, output_node, input_checksum='abc')
             self.assertFalse(decision.skip)
             self.assertIn('newer', decision.reason)
+
+    def test_skip_when_newer_input_has_recorded_content(self) -> None:
+        """An input rebuilt with identical content (newer mtime, same checksum) keeps the refine output."""
+        with tempfile.TemporaryDirectory() as tmp:
+            input_path = os.path.join(tmp, 'in.stos')
+            output_path = os.path.join(tmp, 'out.stos')
+            with open(input_path, 'w', encoding='utf-8') as handle:
+                handle.write(_STOS_TEXT)
+            with open(output_path, 'w', encoding='utf-8') as handle:
+                handle.write('out')
+            os.utime(output_path, (1, 1))
+            os.utime(input_path, (100, 100))
+            checksum = stosfile.StosFile.LoadChecksum(input_path)
+            input_node = SimpleNamespace(Checksum=checksum, FullPath=input_path)
+            output_node = SimpleNamespace(
+                Locked=False,
+                FullPath=output_path,
+                InputTransformChecksum=checksum,
+                attrib={'InputTransformChecksum': checksum},
+            )
+            decision = TransformRefineOrchestrator().should_skip_refine(
+                input_node, output_node, input_checksum=checksum)
+            self.assertTrue(decision.skip, decision.reason)
 
     def test_skip_when_input_newer_within_smb_skew(self) -> None:
         """A matching checksum with an input mtime only slightly ahead is SMB skew, not an edit."""

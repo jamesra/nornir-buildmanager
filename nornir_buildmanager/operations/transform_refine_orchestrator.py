@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 import nornir_shared.files
+from nornir_imageregistration.files import mosaicfile, stosfile
 
 
 @dataclass(frozen=True)
@@ -56,7 +57,7 @@ class TransformRefineOrchestrator:
 
         if input_checksum is not None and self._output_matches_input_transform(
                 output_node, input_node, input_checksum=input_checksum):
-            if output_path and self._input_file_newer_than_output(input_node, output_path):
+            if output_path and self._input_file_changed_since_output(input_node, output_path, input_checksum):
                 return RefineSkipDecision(
                     skip=False,
                     reason='input transform file is newer than refine output',
@@ -72,7 +73,8 @@ class TransformRefineOrchestrator:
         matched = getattr(output_node, 'IsInputTransformMatched', None)
         if callable(matched):
             if matched(input_node):
-                if output_path and self._input_file_newer_than_output(input_node, output_path):
+                if output_path and self._input_file_changed_since_output(
+                        input_node, output_path, getattr(input_node, 'Checksum', None)):
                     return RefineSkipDecision(
                         skip=False,
                         reason='input transform file is newer than refine output',
@@ -92,7 +94,7 @@ class TransformRefineOrchestrator:
             actual = output_node.attrib.get(checksum_attr)
 
         if expected is not None and actual == expected:
-            if output_path and self._input_file_newer_than_output(input_node, output_path):
+            if output_path and self._input_file_changed_since_output(input_node, output_path, expected):
                 return RefineSkipDecision(
                     skip=False,
                     reason='input transform file is newer than refine output',
@@ -154,3 +156,30 @@ class TransformRefineOrchestrator:
             return bool(nornir_shared.files.path_is_significantly_newer(input_path, output_path))
         except OSError:
             return False
+
+    @classmethod
+    def _input_file_changed_since_output(cls, input_node: Any, output_path: str,
+                                         recorded_checksum: str | None) -> bool:
+        """True when the input file is newer than the output and its content no longer has ``recorded_checksum``.
+
+        A newer mtime alone also fires when the input was regenerated with identical content (deleted and rebuilt
+        by an earlier stage), which rebuilt a good refine output (test_transform_is_valid_test). The mtime still
+        gates the check, so the input is read only when it may have been edited in place.
+        """
+        if not cls._input_file_newer_than_output(input_node, output_path):
+            return False
+        if recorded_checksum is None:
+            return True
+        input_path = str(input_node.FullPath)
+        ext = os.path.splitext(input_path)[1].lower()
+        try:
+            if ext == '.mosaic':
+                mosaic = mosaicfile.MosaicFile.Load(input_path)
+                if mosaic is None:
+                    return True
+                return recorded_checksum not in (mosaic.Checksum, mosaic.LegacyChecksum)
+            if ext == '.stos':
+                return stosfile.StosFile.LoadChecksum(input_path) != recorded_checksum
+        except (OSError, ValueError):
+            return True
+        return True
