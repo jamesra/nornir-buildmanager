@@ -2642,6 +2642,40 @@ def _pick_best_mean_transform(task_list, Logger):
     return winning_transform
 
 
+def _pick_best_pair_zncc_transform(group_node: StosGroupNode, mapped: int,
+                                   candidates: list[tuple[int, list[TransformNode]]],
+                                   logger: logging.Logger) -> TransformNode | None:
+    """Return the candidate transform with the highest pair ZNCC, or None when a candidate cannot be scored.
+
+    Scores come from the group's ``stos_quality.json`` when fresh, as ScoreStosGroupQuality writes them, and are
+    computed and saved there otherwise. One INFO line lists every candidate's score.
+    """
+    group_folder = group_node.FullPath
+    cache = stos_quality.load_quality_cache(group_folder)
+    any_computed = False
+    scored: list[tuple[float, int, TransformNode]] = []
+    for control, control_transforms in sorted(candidates, key=lambda c: c[0]):
+        for transform in control_transforms:
+            try:
+                cache, entry, computed = stos_quality.score_stos_into_cache(group_folder, transform.FullPath,
+                                                                            cache=cache)
+                any_computed = any_computed or computed
+                scored.append((float(entry['pair_zncc']), control, transform))
+            except Exception as exc:  # noqa: BLE001 - any scoring failure falls back to the overlay mean, as before
+                logger.warning("%d -> %d: no pair ZNCC (%s); choosing the control by overlay mean instead",
+                               mapped, control, exc)
+                return None
+    if any_computed:
+        stos_quality.save_quality_cache(group_folder, cache)
+    if not scored:
+        return None
+
+    _, best_control, best_transform = max(scored, key=lambda s: s[0])
+    logger.info("%d: pair ZNCC by control %s; chose %d", mapped,
+                ", ".join(f"{control}={score:.3f}" for score, control, _ in scored), best_control)
+    return best_transform
+
+
 def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.volumemanager.StosGroupNode,
                                 InputStosMapNode: nornir_buildmanager.volumemanager.StosMapNode,
                                 OutputStosMapName: str, Logger, **kwargs):
@@ -2746,10 +2780,18 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
                 PotentialTransforms.append(t)
 
             # Check if there is only one candidate
-            if len(PotentialTransforms) == 1 and len(PotentialTransforms[0][1]) == 1:
+            single_candidate = len(PotentialTransforms) == 1 and len(PotentialTransforms[0][1]) == 1
+            if single_candidate:
                 # No need to test, copy over the transform
                 WinningTransform = PotentialTransforms[0][1][0]
             else:
+                # The overlay mean below measures how dark the overlay is, which the control image's own brightness
+                # dominates: 691 chose the damaged, darker 693 (Docs RC, 2026-12-07). Choose by
+                # pair ZNCC, the score ScoreStosGroupQuality records, and use the overlay mean only when a
+                # candidate cannot be scored.
+                WinningTransform = _pick_best_pair_zncc_transform(InputGroupNode, mappedSection, PotentialTransforms,
+                                                                  Logger)
+            if WinningTransform is None and not single_candidate:
                 TaskList = []
                 for (controlSection, Transforms) in PotentialTransforms:
                     for Transform in Transforms:
