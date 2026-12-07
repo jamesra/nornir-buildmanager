@@ -73,15 +73,17 @@ class TestBase(unittest.TestCase):
 
     @property
     def TestInputPath(self):
-        if 'TESTINPUTPATH' in os.environ:
-            TestInputDir = os.environ["TESTINPUTPATH"]
-            self.assertTrue(os.path.exists(TestInputDir),
-                            "Test input directory specified by TESTINPUTPATH environment variable does not exist")
-            return TestInputDir
-        else:
-            self.fail("TESTINPUTPATH environment variable should specfify input data directory")
+        """Root of the external test corpus; skips the test when TESTINPUTPATH is unset or missing.
 
-        return None
+        A missing corpus is an environment gap, not a regression, so it reports as a skip with
+        the reason rather than as a failure. ``PlatformTest`` then skips per platform folder.
+        """
+        TestInputDir = os.environ.get("TESTINPUTPATH")
+        if not TestInputDir:
+            self.skipTest("needs_data: TESTINPUTPATH is not set (external test corpus, see TEST_DATA_SETUP.md)")
+        if not os.path.isdir(TestInputDir):
+            self.skipTest(f"needs_data: TESTINPUTPATH directory {TestInputDir} does not exist")
+        return TestInputDir
 
     @property
     def TestOutputPath(self):
