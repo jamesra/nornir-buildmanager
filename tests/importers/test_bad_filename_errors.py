@@ -33,6 +33,14 @@ class TestBadFilenameErrors(unittest.TestCase):
             sectionimage.SectionImage.ToMosaic(_volume(), "C:/data/1_2_3_4_5_6.png", 2.18)
         self.assertIn("Too many underscores in filename 1_2_3_4_5_6", str(ctx.exception))
 
+    def test_section_image_filename_with_one_part_too_many_raises(self) -> None:
+        """Five parts, one more than Section_Channel_Filter_Downsample, raise too (Docs RC round 37, 2026-12-07)."""
+        volume = _volume()
+        with mock.patch("builtins.print"), self.assertRaises(Exception) as ctx:
+            sectionimage.SectionImage.ToMosaic(volume, "C:/data/0001_LM_a_b_c.png", 2.18)
+        self.assertIn("Too many underscores in filename 0001_LM_a_b_c", str(ctx.exception))
+        volume.UpdateOrAddChild.assert_not_called()
+
     def test_section_image_non_numeric_section_names_the_parameter(self) -> None:
         """A non-numeric Section field raises naming the parameter."""
         with mock.patch("builtins.print"), self.assertRaises(Exception) as ctx:

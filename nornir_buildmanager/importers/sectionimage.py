@@ -85,7 +85,8 @@ class SectionImage(object):
             return None
 
         # ParseFilename prints the filename mapping usage and raises naming the file when it is badly named.
-        fileData = filenameparser.ParseFilename(filename, imageNameMappings)
+        # Strict: Section_Channel[_Filter[_Downsample]] has at most four parts, and each must fill a field.
+        fileData = filenameparser.ParseFilename(filename, imageNameMappings, strict=True)
         fileData = FillInMissingImageNameData(fileData)
 
         imageDir = os.path.dirname(filename)

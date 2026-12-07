@@ -64,7 +64,13 @@ def __NumRequriedArgsForMapping(mappingList):
     return NumRequiredArgs
 
 
-def ParseFilename(filePath, mappinglist):
+def ParseFilename(filePath, mappinglist, *, strict: bool = False):
+    """Split a file name at underscores into the fields of *mappinglist*, in order.
+
+    A field with a default that cannot convert the next part takes its default and leaves the part for the next
+    field. With *strict*, a part that no field takes is an error ("Too many underscores"); without it (PMG, as
+    before) up to one part more than there are fields is accepted and the extra parts are ignored.
+    """
     #   Logger = logging.getLogger("Parse filename");
 
     fileBase = os.path.basename(filePath)
@@ -105,5 +111,12 @@ def ParseFilename(filePath, mappinglist):
                     defaultVal = defaultVal()
 
                 setattr(Output, mappingObj.attribute, defaultVal)
+
+    if strict and parts:
+        # Every part must fill a field; a leftover part was silently dropped before (Docs RC round 37: ImportImages
+        # took "0001_LM_a_b_c" as filter "a", ignored "b_c" and exited 0).
+        print(__MappingUsageString(mappinglist))
+        raise Exception(f"Too many underscores in filename {fileName}: '{'_'.join(parts)}' does not fit the format "
+                        f"{__MappingFormatString(mappinglist)}")
 
     return Output

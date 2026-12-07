@@ -102,6 +102,35 @@ class TestParseFilenameExamples(unittest.TestCase):
         self.assertEqual(calls, ["ok"])
 
 
+class TestSectionImageStrictNames(unittest.TestCase):
+    """ImportImages names are Section_Channel[_Filter[_Downsample]]; a part no field takes is an error.
+
+    Docs RC round 37 (2026-12-07): "0001_LM_a_b_c.png" imported with filter "a", "b_c" dropped, exit 0.
+    """
+
+    def test_five_parts_raise(self) -> None:
+        with self.assertRaises(Exception) as ctx:
+            ParseFilename("0001_LM_a_b_c.png", imageNameMappings, strict=True)
+        self.assertIn("Too many underscores", str(ctx.exception))
+        self.assertIn("'b_c'", str(ctx.exception))
+
+    def test_non_integer_downsample_part_raises(self) -> None:
+        with self.assertRaises(Exception) as ctx:
+            ParseFilename("0001_LM_a_b.png", imageNameMappings, strict=True)
+        self.assertIn("Too many underscores", str(ctx.exception))
+
+    def test_documented_forms_parse(self) -> None:
+        info = ParseFilename("0001_LM_a_2.png", imageNameMappings, strict=True)
+        self.assertEqual((info.Section, info.Channel, info.Filter, info.Downsample), (1, "LM", "a", 2))
+        info = ParseFilename("0001_LM.png", imageNameMappings, strict=True)
+        self.assertEqual((info.Section, info.Channel, info.Filter, info.Downsample), (1, "LM", None, 1))
+
+    def test_pmg_parsing_stays_lenient(self) -> None:
+        """Without strict (PMG) one extra part is still accepted and ignored, as before."""
+        info = ParseFilename("1234_5432_7_JRA_40X_01_Glutamate_extra.pmg", pmgMappings)
+        self.assertEqual(info.Probe, "Glutamate")
+
+
 class TestParseFilenameProperty(unittest.TestCase):
     @given(
         slide=st.integers(min_value=0, max_value=9999),
