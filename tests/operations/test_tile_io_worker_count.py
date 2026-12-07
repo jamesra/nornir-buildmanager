@@ -15,15 +15,52 @@ def _clear_tile_io_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(tile_ops._TILE_ENCODE_WORKERS_ENV, raising=False)
     monkeypatch.delenv(tile_ops._TILE_COPY_WORKERS_ENV, raising=False)
     monkeypatch.delenv(tile_ops._TILE_TWO_STAGE_SAVE_ENV, raising=False)
+    monkeypatch.delenv("MAX_PYTHON_THREADS", raising=False)
+
+
+def test_max_python_threads_caps_the_encoders_when_set_after_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Docs RC (1.7.37): the encoders were sized from the core count at import and ignored MAX_PYTHON_THREADS."""
+    monkeypatch.setattr(tile_ops.os, "cpu_count", lambda: 32)
+    assert tile_ops._tile_encode_worker_count() == 32
+    monkeypatch.setenv("MAX_PYTHON_THREADS", "4")
+    assert tile_ops._tile_io_worker_count() == 4
+    assert tile_ops._tile_encode_worker_count() == 4
+
+
+def test_max_python_threads_caps_explicit_worker_counts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As it caps an explicit ``num_threads`` for nornir pools."""
+    monkeypatch.setenv("MAX_PYTHON_THREADS", "4")
+    monkeypatch.setenv(tile_ops._TILE_IO_WORKERS_ENV, "16")
+    monkeypatch.setenv(tile_ops._TILE_ENCODE_WORKERS_ENV, "8")
+    assert tile_ops._tile_io_worker_count() == 4
+    assert tile_ops._tile_encode_worker_count() == 4
+
+
+def test_max_python_threads_caps_the_import_decode_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The import's decode check holds a whole raw tile per thread, like an encoder."""
+    from nornir_buildmanager.importers import idoc
+
+    monkeypatch.setenv("MAX_PYTHON_THREADS", "2")
+    sizes: list[int | None] = []
+    real_executor = idoc.nornir_pools.InstrumentedThreadPoolExecutor
+
+    def executor(name: str, max_workers: int | None = None, *args, **kwargs):
+        sizes.append(max_workers)
+        return real_executor(name, max_workers, *args, **kwargs)
+
+    monkeypatch.setattr(idoc.nornir_pools, "InstrumentedThreadPoolExecutor", executor)
+    monkeypatch.setattr(idoc, "_pixel_decode_error", lambda path: None)
+    idoc._raise_if_undecodable(["a.tif", "b.tif"])
+    assert sizes == [2]
 
 
 def test_tile_io_worker_count_default_when_unset() -> None:
-    assert tile_ops._tile_io_worker_count() == tile_ops._TILE_IO_WORKERS_DEFAULT
+    assert tile_ops._tile_io_worker_count() == tile_ops._tile_io_workers_default()
 
 
 def test_tile_io_worker_count_default_when_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(tile_ops._TILE_IO_WORKERS_ENV, "   ")
-    assert tile_ops._tile_io_worker_count() == tile_ops._TILE_IO_WORKERS_DEFAULT
+    assert tile_ops._tile_io_worker_count() == tile_ops._tile_io_workers_default()
 
 
 def test_tile_io_worker_count_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -36,7 +73,7 @@ def test_tile_io_worker_count_invalid_string_warns_and_defaults(
 ) -> None:
     monkeypatch.setenv(tile_ops._TILE_IO_WORKERS_ENV, "not-a-number")
     with caplog.at_level(logging.WARNING):
-        assert tile_ops._tile_io_worker_count() == tile_ops._TILE_IO_WORKERS_DEFAULT
+        assert tile_ops._tile_io_worker_count() == tile_ops._tile_io_workers_default()
     assert tile_ops._TILE_IO_WORKERS_ENV in caplog.text
     assert "not-a-number" in caplog.text
 
@@ -46,7 +83,7 @@ def test_tile_io_worker_count_non_positive_warns_and_defaults(
 ) -> None:
     monkeypatch.setenv(tile_ops._TILE_IO_WORKERS_ENV, "0")
     with caplog.at_level(logging.WARNING):
-        assert tile_ops._tile_io_worker_count() == tile_ops._TILE_IO_WORKERS_DEFAULT
+        assert tile_ops._tile_io_worker_count() == tile_ops._tile_io_workers_default()
     assert ">= 1" in caplog.text
 
 

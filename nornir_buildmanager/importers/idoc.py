@@ -1300,7 +1300,9 @@ def _raise_if_undecodable(paths: Sequence[str]) -> None:
     if not paths:
         return
     started = time.perf_counter()
-    with nornir_pools.InstrumentedThreadPoolExecutor('idoc-decode') as executor:
+    # ThreadPoolExecutor's default size, capped by MAX_PYTHON_THREADS: each worker holds a whole decoded raw tile.
+    workers = nornir_pools.ApplyOSThreadLimit(min(32, (os.cpu_count() or 1) + 4))
+    with nornir_pools.InstrumentedThreadPoolExecutor('idoc-decode', max_workers=workers) as executor:
         results = list(executor.map(lambda p: (p, _pixel_decode_error(p)), paths, chunksize=2))
     prettyoutput.Log(f"Decoded {len(paths)} tiles to check them before writing, in {time.perf_counter() - started:.1f} s")
     errors = {p: e for (p, e) in results if e is not None}

@@ -2106,7 +2106,6 @@ def AssembleTileset(Parameters, filter_node, pyramid_node, transform_node, TileS
 
 
 _TILE_IO_WORKERS_ENV = "NORNIR_TILE_IO_WORKERS"
-_TILE_IO_WORKERS_DEFAULT = os.cpu_count() or 1
 _TILE_ENCODE_WORKERS_ENV = "NORNIR_TILE_ENCODE_WORKERS"
 _TILE_COPY_WORKERS_ENV = "NORNIR_TILE_COPY_WORKERS"
 _TILE_COPY_WORKERS_DEFAULT = 3
@@ -2156,17 +2155,25 @@ def _positive_int_from_env(
     return value
 
 
+def _tile_io_workers_default() -> int:
+    """The logical processors, capped by ``MAX_PYTHON_THREADS`` as nornir pools are, read when a pool is sized."""
+    return nornir_pools.ApplyOSThreadLimit(os.cpu_count() or 1) or 1
+
+
 def _tile_io_worker_count() -> int:
     """Return concurrent tile encode/copy workers (local temp + network copy).
 
     Override with ``NORNIR_TILE_IO_WORKERS``; defaults to the number of logical
-    processors when unset or invalid.
+    processors when unset or invalid. ``MAX_PYTHON_THREADS`` caps the result, an override too, as it caps
+    every nornir pool (``nornir_pools.ApplyOSThreadLimit``): sized from the core count at import, the encoders
+    ignored it (Docs RC, 1.7.37).
     """
-    return _positive_int_from_env(
+    count = _positive_int_from_env(
         _TILE_IO_WORKERS_ENV,
-        _TILE_IO_WORKERS_DEFAULT,
+        _tile_io_workers_default(),
         label="tile I/O workers",
     )
+    return nornir_pools.ApplyOSThreadLimit(count) or 1
 
 
 def _tileset_max_in_flight_tasks() -> int:
@@ -2182,12 +2189,13 @@ def _tileset_max_in_flight_tasks() -> int:
 
 
 def _tile_encode_worker_count() -> int:
-    """Encode-stage workers for two-stage save (defaults to ``NORNIR_TILE_IO_WORKERS``)."""
-    return _positive_int_from_env(
+    """Encode-stage workers for two-stage save (default ``NORNIR_TILE_IO_WORKERS``), capped by MAX_PYTHON_THREADS."""
+    count = _positive_int_from_env(
         _TILE_ENCODE_WORKERS_ENV,
         _tile_io_worker_count(),
         label="tile encode workers",
     )
+    return nornir_pools.ApplyOSThreadLimit(count) or 1
 
 
 def _is_network_path(path: str) -> bool:
