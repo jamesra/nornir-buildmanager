@@ -67,6 +67,6 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   --then Mosaic -InputFilter Quantized -RegistrationDownsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM \
   --then Assemble -Channels TEM -Filters Quantized -Downsample 16,32 -NoInterlace -Transform Grid \
   --then AdjustAssembledContrast -InputFilter Quantized -OutputFilter Leveled -Downsample 16,32 -Channels TEM \
-  --then MosaicReport -PruneFilter Quantized -ContrastFilter Quantized -AssembleFilter Leveled -AssembleDownsample 16 -Output MosaicReport \
   --then AssembleTiles -Filters Quantized -Transform Grid -Channels TEM -Shape 512,512 \
+  --then MosaicReport -PruneFilter Quantized -ContrastFilter Quantized -AssembleFilter Leveled -AssembleDownsample 16 -Output MosaicReport \
   --then CreateVikingXML -OutputFile Mosaic
