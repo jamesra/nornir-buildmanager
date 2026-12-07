@@ -5,6 +5,7 @@ Created on Jul 3, 2012
 """
 
 import functools
+import logging
 import os
 import zipfile
 
@@ -258,9 +259,11 @@ def KeepExistingDefaultStosGroup(existing_xml_path: str, OutputVolumeNode: ETree
                 OutputVolumeNode.remove(default_group)
                 OutputVolumeNode.insert(list(OutputVolumeNode).index(groups[0]), default_group)
         else:
-            prettyoutput.LogErr(
+            exported = ', '.join(group.attrib.get('Name', '') for group in groups) or 'none'
+            logging.getLogger(__name__).warning(
                 f"{existing_xml_path} had {attr_name}=\"{group_name}\", but this export has no StosGroup "
-                f"{group_name}; dropped it, so Viking opens with the first StosGroup listed")
+                f"\"{group_name}\" (exported StosGroups: {exported}); dropped {attr_name}, so Viking opens with "
+                "the first StosGroup listed")
         return
 
 

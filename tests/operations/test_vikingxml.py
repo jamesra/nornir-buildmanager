@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import tempfile
@@ -408,13 +409,23 @@ def test_a_kept_default_stos_group_is_listed_first() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def test_a_rebuild_drops_a_default_stos_group_that_is_no_longer_exported() -> None:
-    """A DefaultStosGroup naming a group the new file lacks is dropped (with a warning), not kept dangling."""
+def test_a_rebuild_drops_a_default_stos_group_that_is_no_longer_exported(caplog: pytest.LogCaptureFixture) -> None:
+    """A DefaultStosGroup naming a group the new file lacks is dropped with a warning, not kept dangling.
+
+    Dropping it is intended, so it is a WARNING (not an ERROR) naming the dropped group and the exported ones.
+    """
     temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
     try:
         _export_groups(temp_dir, ['GroupA', 'GroupB'])
         _set_default_stos_group(temp_dir, 'defaultstosgroup', 'GroupB')
-        root = _export_groups(temp_dir, ['GroupA'])
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            root = _export_groups(temp_dir, ['GroupA'])
         assert not any(name.lower() == 'defaultstosgroup' for name in root.attrib)
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        warnings = [r.getMessage() for r in caplog.records
+                    if r.levelno == logging.WARNING and 'defaultstosgroup' in r.getMessage().lower()]
+        assert len(warnings) == 1
+        assert '"GroupB"' in warnings[0] and 'GroupA' in warnings[0]
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
