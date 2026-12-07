@@ -15,6 +15,29 @@ from nornir_shared import prettyoutput as prettyoutput
 #: Manual .stos paths already reported by StosGroupNode._WarnMisnamedManualTransforms in this process.
 _warned_misnamed_manual_transforms: set[str] = set()
 
+#: File names in each StosGroup Manual folder, keyed by the folder's absolute path, listed once per process for
+#: the misnamed-override warning (one NAS round trip per group instead of one per pair). Code in this process that
+#: writes, renames or deletes a file in a Manual folder calls invalidate_manual_folder_listing.
+_manual_folder_listings: dict[str, frozenset[str]] = {}
+
+
+def invalidate_manual_folder_listing(manual_directory: str) -> None:
+    """Forget the cached listing of *manual_directory* after this process changed a file in it."""
+    _manual_folder_listings.pop(os.path.abspath(manual_directory), None)
+
+
+def _manual_folder_names(manual_directory: str) -> frozenset[str]:
+    """File names in *manual_directory*, listed once per process; empty when it cannot be listed."""
+    key = os.path.abspath(manual_directory)
+    names = _manual_folder_listings.get(key)
+    if names is None:
+        try:
+            names = frozenset(os.listdir(key))
+        except OSError:
+            names = frozenset()
+        _manual_folder_listings[key] = names
+    return names
+
 
 class StosGroupNode(XNamedContainerElementWrapped):
 
@@ -73,16 +96,14 @@ class StosGroupNode(XNamedContainerElementWrapped):
 
         Only the exact group-root basename is used as an override, so a hand fix saved under another channel or
         filter name (e.g. left behind by a filter rename) is silently skipped. Files another transform of this
-        group uses under their own name are not reported. Each file is reported once per process.
+        group uses under their own name are not reported. Each file is reported once per process, and the Manual
+        folder is listed once per process (_manual_folder_names).
         """
         pair_prefix, separator, _ = expected_filename.partition('_')
         if not separator:
             return
         pair_prefix += '_'
-        try:
-            names = os.listdir(self.ManualInputDirectory)
-        except OSError:
-            return
+        names = _manual_folder_names(self.ManualInputDirectory)
 
         candidates = [n for n in names
                       if n != expected_filename and n.startswith(pair_prefix) and n.lower().endswith('.stos')]

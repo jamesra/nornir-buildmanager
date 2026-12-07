@@ -1849,6 +1849,7 @@ def _rename_manual_override(stos_group: StosGroupNode, old_name: str, new_name: 
         Logger.warning("Manual override %s not renamed: %s already exists", old_full, new_full)
         return new_full
     shutil.move(old_full, new_full)
+    nornir_buildmanager.volumemanager.stosgroupnode.invalidate_manual_folder_listing(stos_group.ManualInputDirectory)
     Logger.info("Manual override %s renamed to %s", old_full, new_name)
     return new_full
 

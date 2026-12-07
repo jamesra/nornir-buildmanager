@@ -11,6 +11,7 @@ from unittest import mock
 
 import pytest
 
+from nornir_buildmanager.operations import block
 from nornir_buildmanager.volumemanager import StosGroupNode, stosgroupnode
 
 EXPECTED = StosGroupNode.GenerateStosFilenameFromParts(2, 1, 'TEM', 'Quantized', 'TEM', 'Quantized')
@@ -25,7 +26,22 @@ def group(tmp_path, monkeypatch: pytest.MonkeyPatch) -> StosGroupNode:
     manual_dir.mkdir()
     monkeypatch.setattr(StosGroupNode, 'ManualInputDirectory', property(lambda self: str(manual_dir)))
     monkeypatch.setattr(stosgroupnode, '_warned_misnamed_manual_transforms', set())
+    monkeypatch.setattr(stosgroupnode, '_manual_folder_listings', {}, raising=False)
     return StosGroupNode.Create('Grid', 16)
+
+
+@pytest.fixture
+def listdir_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Paths passed to os.listdir (each one a NAS round trip on a volume)."""
+    calls: list[str] = []
+    real_listdir = os.listdir
+
+    def counting_listdir(path='.'):
+        calls.append(os.fspath(path))
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, 'listdir', counting_listdir)
+    return calls
 
 
 def _touch(group: StosGroupNode, name: str) -> str:
@@ -79,3 +95,42 @@ def test_no_manual_directory(group: StosGroupNode, caplog) -> None:
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         assert group.PathToManualTransform(_root(EXPECTED)) is None
     assert not caplog.records
+
+
+def test_manual_folder_is_listed_once_for_all_pairs_of_a_group(group: StosGroupNode, listdir_calls, caplog) -> None:
+    """q001016: the warning lists the Manual folder once per process, not once per call."""
+    ignored = _touch(group, OLD_NAME)
+    pairs = [StosGroupNode.GenerateStosFilenameFromParts(m, m - 1, 'TEM', 'Quantized', 'TEM', 'Quantized')
+             for m in range(2, 52)]
+
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        for name in pairs:
+            assert group.PathToManualTransform(_root(name)) is None
+            assert group.PathToManualTransform(_root(name)) is None
+
+    assert len(listdir_calls) == 1, listdir_calls
+    warnings = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert len(warnings) == 1 and ignored in warnings[0], warnings
+
+
+def test_manual_written_mid_process_is_found(group: StosGroupNode, listdir_calls) -> None:
+    """The listing cache only feeds the warning: a Manual file saved after the folder was listed is still used."""
+    assert group.PathToManualTransform(_root(EXPECTED)) is None
+    expected = _touch(group, EXPECTED)
+    assert group.PathToManualTransform(_root(EXPECTED)) == expected
+    assert len(listdir_calls) == 1, listdir_calls
+
+
+def test_rename_by_this_process_refreshes_the_listing(group: StosGroupNode, listdir_calls, caplog) -> None:
+    """A Manual file this process renames is seen under its new name by the next warning check."""
+    _touch(group, OLD_NAME)
+    renamed = StosGroupNode.GenerateStosFilenameFromParts(2, 1, 'TEM', 'Raw16', 'TEM', 'Raw16')
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        assert group.PathToManualTransform(_root(EXPECTED)) is None
+        block._rename_manual_override(group, OLD_NAME, renamed, logging.getLogger(__name__))
+        assert group.PathToManualTransform(_root(EXPECTED)) is None
+
+    warnings = [r.getMessage() for r in caplog.records if r.name == LOGGER]
+    assert len(warnings) == 2, warnings
+    assert OLD_NAME in warnings[0] and renamed in warnings[1]
+    assert len(listdir_calls) == 2, listdir_calls
