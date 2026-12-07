@@ -92,18 +92,13 @@ def _stos_group_zip_is_fresh(zip_fullpath: str, members: list[tuple[str, str]]) 
     Comparing times alone missed a restore: .stos files brought back from a backup are older than the zip, so the
     zip kept serving the registration they replaced (Docs RC, 2026-12-06). So the member names, then each member's
     size and CRC32 (both stored in the zip) must match the current files. Sizes are checked first because they need
-    no read; the CRC32 check reads every source once.
+    no read; the CRC32 check reads every source once. Each pass runs on a bounded thread pool, because the groups
+    live on the NAS, where every stat and open is a round trip.
     """
     if not members or not os.path.isfile(zip_fullpath):
         return False
 
-    zip_mtime_ns = nornir_shared.files.file_mtime_ns(zip_fullpath)
-    expected: dict[str, str] = {}
-    for source, arcname in members:
-        if nornir_shared.files.is_significantly_newer(nornir_shared.files.file_mtime_ns(source), zip_mtime_ns):
-            return False
-        expected[_normalize_zip_member_name(arcname)] = source
-
+    expected = {_normalize_zip_member_name(arcname): source for source, arcname in members}
     try:
         with zipfile.ZipFile(zip_fullpath, 'r') as archive:
             infos = archive.infolist()
@@ -114,10 +109,18 @@ def _stos_group_zip_is_fresh(zip_fullpath: str, members: list[tuple[str, str]]) 
     if len(actual) != len(infos) or actual.keys() != expected.keys():
         return False
 
+    names = list(actual)
+    sources = [expected[name] for name in names]
+    zip_mtime_ns = nornir_shared.files.file_mtime_ns(zip_fullpath)
     try:
-        if any(os.path.getsize(expected[name]) != info.file_size for name, info in actual.items()):
-            return False
-        return all(_file_crc32(expected[name]) == info.CRC for name, info in actual.items())
+        with nornir_pools.InstrumentedThreadPoolExecutor('vikingxml-zip-fresh',
+                                                         max_workers=min(link_prefetch.DEFAULT_MAX_WORKERS, len(names)),
+                                                         thread_name_prefix='vikingxml-zip-fresh') as pool:
+            for name, stats in zip(names, pool.map(os.stat, sources)):
+                if (nornir_shared.files.is_significantly_newer(stats.st_mtime_ns, zip_mtime_ns)
+                        or stats.st_size != actual[name].file_size):
+                    return False
+            return all(crc == actual[name].CRC for name, crc in zip(names, pool.map(_file_crc32, sources)))
     except OSError:
         return False
 
