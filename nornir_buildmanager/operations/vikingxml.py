@@ -215,22 +215,36 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
     ETree.indent(OutputVolumeNode, space='  ')
     OutputXML = ETree.tostring(OutputVolumeNode, encoding='unicode')
 
-    with open(OutputXMLFilename, 'w', encoding='utf-8') as hFile:
-        hFile.write(OutputXML)
+    # Build the file beside the output and swap it in once: the About.xml merge and the volume path each rewrite
+    # it, and a Viking opening the volume between those writes read a partial file (Docs RC, 2026-12-06).
+    # Same folder, so the About.xml merge computes the same relative path and os.replace stays on one volume.
+    tmp_xml_filename = OutputXMLFilename + '.tmp'
+    try:
+        with open(tmp_xml_filename, 'w', encoding='utf-8') as hFile:
+            hFile.write(OutputXML)
 
-    # Walk down to the path from the root directory, merging about.xml's as we go
-    Url = RecursiveMergeAboutXML(path, OutputXMLFilename)
+        # Walk down to the path from the root directory, merging about.xml's as we go
+        Url = RecursiveMergeAboutXML(path, tmp_xml_filename)
 
-    # -Host is the volume's URL and overrides the About.xml host. Applied to the written file: setting it on
-    # OutputVolumeNode here, after the write, never reached the .VikingXML (docs tutorial, 2026-12-06).
-    if Host is not None and len(Host) > 0:
-        SetVolumePath(OutputXMLFilename, Host)
-        Url = Host
-    elif not Url and previous_path:
-        # Neither -Host nor an About.xml host: keep the path the previous export had, so a rebuild (e.g. a TEMAlign
-        # re-run without -Host) does not drop the URL set by an earlier CreateVikingXML -Host (docs tutorial, 2026-12-06).
-        SetVolumePath(OutputXMLFilename, previous_path)
-        Url = previous_path
+        # -Host is the volume's URL and overrides the About.xml host. Applied to the written file: setting it on
+        # OutputVolumeNode here, after the write, never reached the .VikingXML (docs tutorial, 2026-12-06).
+        if Host is not None and len(Host) > 0:
+            SetVolumePath(tmp_xml_filename, Host)
+            Url = Host
+        elif not Url and previous_path:
+            # Neither -Host nor an About.xml host: keep the path the previous export had, so a rebuild (e.g. a TEMAlign
+            # re-run without -Host) does not drop the URL set by an earlier CreateVikingXML -Host (docs tutorial, 2026-12-06).
+            SetVolumePath(tmp_xml_filename, previous_path)
+            Url = previous_path
+
+        os.replace(tmp_xml_filename, OutputXMLFilename)
+    except BaseException:
+        if os.path.isfile(tmp_xml_filename):
+            try:
+                os.remove(tmp_xml_filename)
+            except OSError:
+                pass
+        raise
 
     if Url:
         prettyoutput.Log(f"Volume URL for Viking: {url_join(Url, OutputFile)}")

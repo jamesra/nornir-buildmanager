@@ -393,6 +393,67 @@ def test_without_host_or_about_xml_there_is_no_path() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def _read_bytes(path: str) -> bytes | None:
+    if not os.path.isfile(path):
+        return None
+    with open(path, 'rb') as handle:
+        return handle.read()
+
+
+def test_the_vikingxml_is_replaced_once_never_rewritten_in_place(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While the About.xml merge and the volume path are applied, the .VikingXML still holds the previous export,
+    so a Viking opening the volume then never reads a partial file (Docs RC, 2026-12-06)."""
+    final_path = os.path.join(str(tmp_path), 'vol', 'Test.VikingXML')
+    _create_with_host(str(tmp_path), 'http://first.example/v', 'http://about.example/volumes')
+    previous = _read_bytes(final_path)
+    assert previous is not None
+
+    seen: list[bytes | None] = []
+    for name in ('RecursiveMergeAboutXML', 'MergeAboutXML', 'SetVolumePath'):
+        real = getattr(vikingxml, name)
+
+        def snapshot(*args, _real=real, **kwargs):
+            seen.append(_read_bytes(final_path))
+            result = _real(*args, **kwargs)
+            seen.append(_read_bytes(final_path))
+            return result
+
+        monkeypatch.setattr(vikingxml, name, snapshot)
+
+    root = _create_with_host(str(tmp_path), 'http://second.example/v', 'http://about.example/volumes')
+    assert root.attrib.get('path') == 'http://second.example/v'
+    assert len(seen) >= 6
+    assert all(snapshot == previous for snapshot in seen), 'the .VikingXML changed before the final swap'
+    assert not os.path.exists(final_path + '.tmp')
+
+
+def test_the_swapped_in_vikingxml_has_the_bytes_the_in_place_writes_made(tmp_path,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    """Writing through a temp file changes nothing in the file: the bytes equal the old in-place sequence (write,
+    About.xml merge, SetVolumePath) applied to the same pre-merge text in the same folder."""
+    pre_merge: list[str] = []
+    real_merge = vikingxml.RecursiveMergeAboutXML
+
+    def capture(path, xml_file_name, *args, **kwargs):
+        with open(xml_file_name, encoding='utf-8') as handle:
+            pre_merge.append(handle.read())
+        return real_merge(path, xml_file_name, *args, **kwargs)
+
+    monkeypatch.setattr(vikingxml, 'RecursiveMergeAboutXML', capture)
+    host = 'http://tiles.example/RC2_4Square'
+    _create_with_host(str(tmp_path), host, 'http://about.example/volumes')
+    monkeypatch.undo()
+
+    volume_dir = os.path.join(str(tmp_path), 'vol')
+    in_place = os.path.join(volume_dir, 'InPlace.VikingXML')
+    with open(in_place, 'w', encoding='utf-8') as handle:
+        handle.write(pre_merge[0])
+    vikingxml.RecursiveMergeAboutXML(volume_dir, in_place)
+    vikingxml.SetVolumePath(in_place, host)
+
+    assert _read_bytes(os.path.join(volume_dir, 'Test.VikingXML')) == _read_bytes(in_place)
+
+
 def test_parse_stos_returns_mappings_without_transform() -> None:
     """A StosMap pair with no transform in the group is reported, not silently dropped (RC1 2026-12-01)."""
     volume = _build_volume_with_stos_groups(['GroupA'])
