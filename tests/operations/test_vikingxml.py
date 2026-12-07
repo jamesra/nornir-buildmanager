@@ -359,3 +359,46 @@ def test_create_vikingxml_writes_then_fails_on_missing_stos() -> None:
         assert os.path.isfile(os.path.join(temp_dir, "Test.VikingXML"))
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _export_groups(temp_dir: str, group_names: list[str]) -> ETree.Element:
+    """CreateVikingXML for *group_names* of a two-group volume in *temp_dir*; return the written root."""
+    volume = _build_volume_with_stos_groups(['GroupA', 'GroupB'], volume_path=temp_dir)
+    for name in group_names:
+        _write_pending_stos_files(volume, name)
+    vikingxml.CreateVikingXML(StosMapName='TestMap', StosGroupName=group_names, VolumeNode=volume,
+                              OutputFile="Test")
+    return ETree.parse(os.path.join(temp_dir, "Test.VikingXML")).getroot()
+
+
+def _set_default_stos_group(temp_dir: str, attr_name: str, value: str) -> None:
+    """Add a DefaultStosGroup attribute to the exported file, as a user does by hand."""
+    xml_path = os.path.join(temp_dir, "Test.VikingXML")
+    tree = ETree.parse(xml_path)
+    tree.getroot().attrib[attr_name] = value
+    tree.write(xml_path, encoding='unicode')
+
+
+def test_a_rebuild_keeps_a_hand_added_default_stos_group() -> None:
+    """A rewrite keeps the DefaultStosGroup a user added, under the name they used, while the group is exported."""
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        _export_groups(temp_dir, ['GroupA', 'GroupB'])
+        _set_default_stos_group(temp_dir, 'DefaultStosGroup', 'GroupB')
+        root = _export_groups(temp_dir, ['GroupA', 'GroupB'])
+        assert root.attrib.get('DefaultStosGroup') == 'GroupB'
+        assert [g.attrib['Name'] for g in root.findall('StosGroup')] == ['GroupA', 'GroupB']
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def test_a_rebuild_drops_a_default_stos_group_that_is_no_longer_exported() -> None:
+    """A DefaultStosGroup naming a group the new file lacks is dropped (with a warning), not kept dangling."""
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        _export_groups(temp_dir, ['GroupA', 'GroupB'])
+        _set_default_stos_group(temp_dir, 'defaultstosgroup', 'GroupB')
+        root = _export_groups(temp_dir, ['GroupA'])
+        assert not any(name.lower() == 'defaultstosgroup' for name in root.attrib)
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)

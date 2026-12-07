@@ -181,6 +181,8 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
 
     missing_stos = ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName, StosGroupName)
 
+    KeepExistingDefaultStosGroup(OutputXMLFilename, OutputVolumeNode)
+
     ETree.indent(OutputVolumeNode, space='  ')
     OutputXML = ETree.tostring(OutputVolumeNode, encoding='unicode')
 
@@ -227,6 +229,33 @@ def ExistingVolumePath(volume_xml_path: str) -> str | None:
         return ETree.parse(volume_xml_path).getroot().attrib.get('path') or None
     except (ETree.ParseError, OSError):
         return None  # KeepExistingNames already reported it
+
+
+def KeepExistingDefaultStosGroup(existing_xml_path: str, OutputVolumeNode: ETree.Element) -> None:
+    """Keep an earlier export's ``DefaultStosGroup`` when that StosGroup is still in the new file.
+
+    nornir never writes the attribute; users add it by hand so Viking opens with that group instead of the first
+    one listed, and a rewrite dropped it (Docs RC, 2026-12-06). Viking reads the name case-insensitively, so the
+    attribute keeps the spelling it had. A group the new file no longer has is dropped with a warning.
+    """
+    if not os.path.exists(existing_xml_path):
+        return
+    try:
+        existing_root = ETree.parse(existing_xml_path).getroot()
+    except (ETree.ParseError, OSError):
+        return  # KeepExistingNames already reported it
+
+    for attr_name, group_name in existing_root.attrib.items():
+        if attr_name.lower() != 'defaultstosgroup':
+            continue
+        exported = {group.attrib.get('Name') for group in OutputVolumeNode.findall('StosGroup')}
+        if group_name in exported:
+            OutputVolumeNode.attrib[attr_name] = group_name
+        else:
+            prettyoutput.LogErr(
+                f"{existing_xml_path} had {attr_name}=\"{group_name}\", but this export has no StosGroup "
+                f"{group_name}; dropped it, so Viking opens with the first StosGroup listed")
+        return
 
 
 def SetVolumePath(volume_xml_path: str, url: str) -> None:
