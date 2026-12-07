@@ -121,6 +121,9 @@ XPATH_CASES = [
     ("Histogram[@InputTransformChecksum='#v']", F, "Histogram[@InputTransformChecksum='hist-Leveled']", 2),
     ("Histogram[@InputTransformChecksum='#v']", F, "Histogram[@InputTransformChecksum='stale']", 0),
     ('Block/Section/Channel/Scale', '', f'{C}/Scale', 2),
+    # vikingxml.CreateVikingXML checks -StosMap / -StosGroup names before writing (f9b134b)
+    ('Block/StosMap', '', 'Block/StosMap', 1),
+    ('Block/StosGroup', '', 'Block/StosGroup', 1),
     ('Section/Channel', 'Block', 'Section/Channel', 2),
     ("Section[@Number='#v']", 'Block', "Section[@Number='2']", 1),
     ('StosGroup', 'Block', 'StosGroup', 1),
