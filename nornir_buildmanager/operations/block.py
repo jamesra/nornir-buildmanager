@@ -4343,8 +4343,15 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
 
     rt = __StosMapToRegistrationTree(stos_map_node)
 
+    # An empty map returned here with exit 0 and left the previous output map, transforms and VikingXML in place,
+    # still listing removed pairs (Docs RC, 2026-12-06).
     if len(rt.RootNodes) == 0:
-        return
+        message = (f"SliceToVolume stopped before writing: StosMap '{stos_map_node.Name}' has no section pairs, "
+                   f"so no section can be registered to the volume. Add the pairs (e.g. AlignSections) or pass "
+                   f"-InputMap naming a map that has them.")
+        logging.getLogger(__name__ + '.BuildSliceToVolumeTransforms').error(message)
+        prettyoutput.LogErr(message)
+        raise NornirUserException(message)
 
     # Stop before writing anything when a StosMap pair has no transform: every section registered through it
     # would silently keep a stale volume transform or get none (RC1 2026-12-01: 185 of 343 updated, exit 0).
