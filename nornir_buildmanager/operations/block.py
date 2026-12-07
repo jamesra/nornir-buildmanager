@@ -875,6 +875,7 @@ def _assembled_reference_image(filter_node: FilterNode, exclude_path: str) -> tu
 
     Derived filters such as Blob record no InputTransform, but their mask filter was assembled with the same bounds.
     ``exclude_path`` (the image being checked) is never its own reference. Returns (image, its downsample) or None.
+    Reads metadata only: a missing reference file shows up in the stages that use it (q001067).
     """
     candidates: list[FilterNode] = [filter_node]
     mask_filter = filter_node.GetMaskFilter()
@@ -888,7 +889,7 @@ def _assembled_reference_image(filter_node: FilterNode, exclude_path: str) -> tu
             if 'InputTransform' not in image.attrib or image.FullPath == exclude_path:
                 continue
             level = image.FindParent('Level')
-            if level is None or not os.path.exists(image.FullPath):
+            if level is None:
                 continue
             downsample = float(level.Downsample)
             if best is None or downsample < best[1]:
@@ -896,11 +897,32 @@ def _assembled_reference_image(filter_node: FilterNode, exclude_path: str) -> tu
     return best
 
 
+def _validated_image_dimensions(image_node: ImageNode) -> tuple[int, int]:
+    """(height, width) of ``image_node``: its recorded Dimensions while the file is unchanged, else its header.
+
+    One stat, the test ImageNode.IsValid uses (file mtime against ValidationTime, with the mtime skew tolerance),
+    decides whether the recorded value still describes the file. Otherwise the header is read and Dimensions
+    updated; when the file size still matches the recorded Checksum, ValidationTime is updated as IsValid would,
+    so the next run trusts the record (q001067).
+    """
+    if 'Dimensions' in image_node.attrib and not image_node.NeedsValidation:
+        height, width = image_node.Dimensions
+        return int(height), int(width)
+    height, width = (int(v) for v in nornir_imageregistration.GetImageSize(image_node.FullPath))
+    # Raw attribute: the property setter compares with the getter, which reads the header again when none is recorded.
+    image_node.attrib['Dimensions'] = f"{width} {height}"
+    if image_node.attrib.get('Checksum') == str(nornir_shared.checksum.FilesizeChecksum(image_node.FullPath)):
+        image_node.UpdateValidationTime()
+    image_node.AttributesChanged = True
+    return height, width
+
+
 def registration_image_size_error(image_node: ImageNode, downsample: float) -> str | None:
     """Why ``image_node`` does not have the size its downsample implies, or None when it does or nothing says.
 
     The expected size is the section's assembled image (:func:`_assembled_reference_image`) scaled to
-    ``downsample``; both sizes are read from the files' headers.
+    ``downsample``. The reference's size is its recorded Dimensions (its header only when none is recorded);
+    the image's comes from :func:`_validated_image_dimensions`.
     """
     filter_node = image_node.FindParent('Filter')
     if filter_node is None:
@@ -909,8 +931,11 @@ def registration_image_size_error(image_node: ImageNode, downsample: float) -> s
     if reference is None:
         return None
     reference_image, reference_downsample = reference
-    reference_height, reference_width = (int(v) for v in nornir_imageregistration.GetImageSize(reference_image.FullPath))
-    height, width = (int(v) for v in nornir_imageregistration.GetImageSize(image_node.FullPath))
+    try:
+        reference_height, reference_width = (int(v) for v in reference_image.Dimensions)
+    except OSError:  # no Dimensions recorded and the file is gone: nothing to compare against
+        return None
+    height, width = _validated_image_dimensions(image_node)
     scale = reference_downsample / float(downsample)
     expected_height, expected_width = round(reference_height * scale), round(reference_width * scale)
     if (abs(height - expected_height) <= REGISTRATION_IMAGE_SIZE_TOLERANCE_PX
@@ -1009,16 +1034,6 @@ def prepare_filter_to_filter_brute_registration(
                                                    f"missing and could not be made (see the error above)")
         return None
 
-    # A Blob image rescaled to half size registered with weight 1.88 and only the ambiguous-pose warning
-    # (Docs RC, 2026-12-06).
-    for image_node in (ControlImageNode, MappedImageNode, ControlMaskImageNode, MappedMaskImageNode):
-        if image_node is None:  # an Element with no children is falsy, so test for None
-            continue
-        size_error = registration_image_size_error(image_node, stos_group.Downsample)  # type: ignore[arg-type]
-        if size_error is not None:
-            _log_skipped_brute_pair(logger, pair_name, size_error)
-            return None
-
     if stosNode is None:
         stosNode = stos_group.CreateStosTransformNode(control_filter, mapped_filter, output_type, output_path)
 
@@ -1061,6 +1076,18 @@ def prepare_filter_to_filter_brute_registration(
 
         stosNode.InputTransformChecksum = manual_input_checksum
         return BrutePairPrepared(stos_node=stosNode, action=BrutePairAction.MANUAL)
+
+    # A Blob image rescaled to half size registered with weight 1.88 and only the ambiguous-pose warning
+    # (Docs RC, 2026-12-06). Only pairs about to be computed are checked: a replaced or rescaled input image
+    # changes its file size, so AreStosInputImagesOutdated has already made its pair stale (q001067).
+    for image_node in (ControlImageNode, MappedImageNode, ControlMaskImageNode, MappedMaskImageNode):
+        if image_node is None:  # an Element with no children is falsy, so test for None
+            continue
+        size_error = registration_image_size_error(image_node, stos_group.Downsample)  # type: ignore[arg-type]
+        if size_error is not None:
+            _log_skipped_brute_pair(logger, pair_name, size_error)
+            stosNode.Clean("StosBrute skipped the pair: an input image has the wrong size")  # no .stos file yet
+            return None
 
     if method is None:
         method = nornir_imageregistration.settings.SliceToSliceMethod.BruteForce
