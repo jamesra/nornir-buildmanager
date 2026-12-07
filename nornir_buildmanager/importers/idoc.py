@@ -603,7 +603,7 @@ class SerialEMIDocImport:
         # The Stage mosaic as it was before this import. An outdated idoc or source tile deletes Stage below, and newly
         # written tiles rewrite it; when the rewrite has the same tiles at the same positions (new pixels only, e.g. new
         # gains) these bytes are put back, so the transforms built on Stage stay valid.
-        previous_stage = _ReadStageMosaic(SupertilePath)
+        previous_stage = shared.ReadStageMosaic(SupertilePath)
 
         # Check to make sure our supertile mosaic file is valid
         RemoveOutdatedFile(idocFilePath, SupertilePath)
@@ -767,7 +767,7 @@ class SerialEMIDocImport:
                     MFile.Save(SupertilePath)
 
             Mosaic.TranslateMosaicFileToZeroOrigin(SupertilePath)
-            if not _KeepPreviousStageMosaic(SupertilePath, previous_stage, transformObj):
+            if not shared.KeepPreviousStageMosaic(SupertilePath, previous_stage, transformObj):
                 transformObj.ResetChecksum()
             saveChannel = True
             yield channelObj
@@ -1160,69 +1160,6 @@ class IDocTileData:
         self._Min = val[0]
         self._Max = val[1]
         self._Mean = val[2]
-
-
-def _ReadStageMosaic(path: str) -> tuple[bytes, dict[str, str]] | None:
-    """The bytes and tile-to-transform map of an existing Stage mosaic; None when there is none or it does not parse."""
-    if not os.path.exists(path):
-        return None
-    try:
-        with open(path, 'rb') as f:
-            data = f.read()
-        mfile = mosaicfile.MosaicFile.Load(path)
-    except (OSError, ValueError):
-        return None
-    if mfile is None:
-        return None
-    return data, dict(mfile.ImageToTransformString)
-
-
-def _SamePlacement(a: dict[str, str], b: dict[str, str]) -> bool:
-    """True when two tile-to-transform maps place the same tiles with the same transforms, whatever the number format.
-
-    Older writers wrote whole numbers without a decimal point (``vp 3 0 54060 61268 fp 2 0 0``), today's write
-    ``0.0 54060.0``; both parse to the same transform (a 900-tile Stage mosaic re-imported 2026-12-03).
-    """
-    if a.keys() != b.keys():
-        return False
-    for tile, transform in a.items():
-        tokens, other = transform.split(), b[tile].split()
-        if len(tokens) != len(other):
-            return False
-        for x, y in zip(tokens, other):
-            if x == y:
-                continue
-            try:
-                if float(x) != float(y):
-                    return False
-            except ValueError:
-                return False
-    return True
-
-
-def _KeepPreviousStageMosaic(path: str, previous: tuple[bytes, dict[str, str]] | None, transform_node) -> bool:
-    """Put the previous Stage mosaic back over the one just written when it places the same tiles at the same
-    positions (an import that changed only pixels), or when the Stage transform is locked.
-
-    The transforms built on Stage (Prune, Translated, Grid) record its checksum, and an unchanged placement must not
-    invalidate them: the bytes go back as they were, and the node keeps its recorded checksum, which may be in the
-    pre-2026-08-10 format (a gain-fix re-import, 2026-12-03). Returns True when the previous file was put back and the node has
-    a recorded checksum, i.e. the checksum must not be reset.
-    """
-    if previous is None:
-        return False
-    data, placements = previous
-    written = mosaicfile.MosaicFile.Load(path)
-    same = written is not None and _SamePlacement(written.ImageToTransformString, placements)
-    if not same:
-        if not transform_node.Locked:
-            return False
-        prettyoutput.LogErr(f"Stage transform is locked, keeping {path}: this import would place "
-                            f"{0 if written is None else written.NumberOfImages} tiles, the locked Stage places "
-                            f"{len(placements)}. Unlock it to take the import's placement.")
-    with open(path, 'wb') as f:
-        f.write(data)
-    return transform_node.attrib.get('Checksum') is not None
 
 
 _TILE_OK = 'ok'

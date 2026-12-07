@@ -31,7 +31,7 @@ from nornir_buildmanager.volumemanager import *
 import nornir_imageregistration
 from nornir_imageregistration import noise_crush
 from nornir_imageregistration.noise_crush import CrushParams
-from nornir_shared.files import RemoveOutdatedFile
+from nornir_shared.files import OutdatedFile, RemoveOutdatedFile
 import nornir_shared.files as files
 from nornir_shared.histogram import *
 from nornir_shared.images import *
@@ -513,8 +513,13 @@ class MRCImport:
         StageTransformFilename = StageTransformName + '.mosaic'
         StageTransformFullPath = os.path.join(channelObj.FullPath, StageTransformFilename)
 
-        # Check to make sure our stage mosaic file is valid
-        RemoveOutdatedFile(mrc_fullpath, StageTransformFullPath)
+        # An .mrc newer than Stage.mosaic (changed, touched, or copied without times) rewrites Stage below. The old
+        # file is read first, only then, so a rewrite that places the same tiles keeps its bytes and recorded
+        # checksum (as IDoc imports do); a new placement resets the checksum (Docs RC round 39, 2026-12-07).
+        previous_stage = None
+        if OutdatedFile(mrc_fullpath, StageTransformFullPath):
+            previous_stage = shared.ReadStageMosaic(StageTransformFullPath)
+            RemoveOutdatedFile(mrc_fullpath, StageTransformFullPath)
 
         (added_transform, transformObj) = channelObj.UpdateOrAddChildByAttrib(
             TransformNode.Create(Name=StageTransformName,
@@ -540,6 +545,8 @@ class MRCImport:
         if not os.path.exists(transformObj.FullPath):
             mosaicObj = cls.CreateMosaic(mrcfile, img_ext=OutputImageExt, crop_border=CropBorder)
             mosaicObj.SaveToMosaicFile(transformObj.FullPath)
+            if not shared.KeepPreviousStageMosaic(transformObj.FullPath, previous_stage, transformObj):
+                transformObj.ResetChecksum()
             (yield channelObj)
 
         num_tiles = int(mrcfile.num_tiles)  # type: ignore[arg-type]
