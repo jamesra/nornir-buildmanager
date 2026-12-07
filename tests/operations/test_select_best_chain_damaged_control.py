@@ -120,40 +120,68 @@ def _select(volume_dir: str) -> dict[int, set[int]]:
     return {int(m.Control): set(m.Mapped) for m in stos_map.Mappings}
 
 
+class _ListHandler(logging.Handler):
+    """Keeps every record it is handed."""
+
+    records: list[logging.LogRecord]
+
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.records = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@pytest.fixture
+def stage_log():
+    """Records the pipeline stages log, captured on the PipelineManager logger itself.
+
+    caplog listens on the root logger, but build.Execute's logging setup can replace the root handlers
+    (it did after the segmentation-training tests), so the records never reached caplog.
+    """
+    logger = logging.getLogger('PipelineManager')
+    handler, old_level = _ListHandler(), logger.level
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        yield handler.records
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(old_level)
+
+
 @pytest.mark.parametrize('damage', ['dark', 'torn'])
-def test_sound_control_wins_over_a_damaged_one(tmp_path, caplog, damage: str) -> None:
+def test_sound_control_wins_over_a_damaged_one(tmp_path, stage_log, damage: str) -> None:
     """A dark or torn (low overlap, low NCC) candidate loses to the sound one, and one INFO line scores both."""
     volume_dir = _make_volume(str(tmp_path), damage)
 
-    with caplog.at_level(logging.INFO):
-        assert _select(volume_dir) == {SOUND: {MAPPED}}
+    assert _select(volume_dir) == {SOUND: {MAPPED}}
 
-    lines = [r.getMessage() for r in caplog.records if 'contrasted NCC by control' in r.getMessage()]
+    lines = [r.getMessage() for r in stage_log if 'contrasted NCC by control' in r.getMessage()]
     assert len(lines) == 1 and f"chose {SOUND}" in lines[0]
     assert f"{SOUND}=" in lines[0] and f"{OTHER}=" in lines[0]
     assert not os.path.exists(os.path.join(str(tmp_path), 'vol', 'TEM', 'StosBrute32', 'stos_quality.json'))
 
 
-def test_unscorable_candidate_is_not_chosen_over_a_scored_one(tmp_path, caplog) -> None:
+def test_unscorable_candidate_is_not_chosen_over_a_scored_one(tmp_path, stage_log) -> None:
     """The sound control has no Leveled image: WARNING naming it, and the scorable (damaged) one is chosen."""
     volume_dir = _make_volume(str(tmp_path), 'dark', without_leveled=(SOUND,))
 
-    with caplog.at_level(logging.INFO):
-        assert _select(volume_dir) == {OTHER: {MAPPED}}
+    assert _select(volume_dir) == {OTHER: {MAPPED}}
 
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [r.getMessage() for r in stage_log if r.levelno == logging.WARNING]
     assert any(f"{MAPPED} -> {SOUND}: not scored" in w and 'no Leveled or Quantized image' in w for w in warnings)
 
 
-def test_no_scorable_candidate_falls_back_to_overlay_mean(tmp_path, caplog) -> None:
+def test_no_scorable_candidate_falls_back_to_overlay_mean(tmp_path, stage_log) -> None:
     """With no Leveled image for 691 neither candidate can be scored: WARNING, then the old overlay-mean rule."""
     volume_dir = _make_volume(str(tmp_path), 'dark', without_leveled=(MAPPED,))
 
-    with caplog.at_level(logging.INFO):
-        _select(volume_dir)
+    _select(volume_dir)
 
     assert any('no candidate control could be scored' in r.getMessage() and r.levelno == logging.WARNING
-               for r in caplog.records)
+               for r in stage_log)
 
 
 def test_overlay_mean_prefers_the_darker_damaged_control(tmp_path) -> None:
