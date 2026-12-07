@@ -918,9 +918,9 @@
                       type="float"
                       help="Do not re-register (recalculate phase correlation of) a pair of overlapping tiles if the change in overlap position compared to the previous iteration is less than this distance in pixels."
                       required="False"/>
-            <Argument flag="-PhaseCorrelationExponent" default=".65" dest="offset_acceptance_threshold"
+            <Argument flag="-PhaseCorrelationExponent" default=".65" dest="phase_correlation_exponent"
                       type="float"
-                      help="Setting this value to 1 is equivalent to using phase correlation.  Setting it to 0 is equivalent to using Pierson Correlation.  The default is .65.  If you have a difficult to register section changing this value to 1 may help."
+                      help="Setting this value to 1 is equivalent to using phase correlation.  Setting it to 0 is equivalent to using Pierson Correlation.  The default is .65.  If you have a difficult to register section changing this value to 1 may help.  Not used yet: the translate stage measures offsets with masked correlation and does not read this value."
                       required="False"/>
             <Argument flag="-RelaxThreshold" default="0.5" dest="max_relax_tension_cutoff"
                       type="float"
