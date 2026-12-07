@@ -15,6 +15,7 @@ import pytest
 from nornir_buildmanager import build
 from nornir_buildmanager.exceptions import NornirUserException
 from nornir_buildmanager.operations import block as block_ops
+from nornir_buildmanager.operations import stosmap as stosmap_ops
 from nornir_buildmanager.volumemanager import (
     BlockNode,
     SectionNode,
@@ -126,3 +127,36 @@ def test_select_best_fails_on_a_cycle_left_in_the_output_map() -> None:
 
     with pytest.raises(NornirUserException, match=r'FinalStosMap.*cycle'):
         _select_best(input_map, output_map)
+
+
+def _block_with_damaged_694() -> BlockNode:
+    """A TEM block with sections 694-696, FinalStosMap 695 <- 696, and 694 in NonStosSectionNumbers."""
+    block = BlockNode.Create('TEM')
+    for number in (694, 695, 696):
+        block.UpdateOrAddChildByAttrib(SectionNode.Create(number), 'Number')
+    block.GetOrCreateStosMap('FinalStosMap').AddMapping(695, 696)
+    block.NonStosSectionNumbers = frozenset({694})
+    return block
+
+
+def test_add_to_stos_map_warns_on_a_damaged_control(caplog) -> None:
+    """Docs RC round 41 (2026-12-07): a NonStos control was added silently; TEMAlign removes it later."""
+    block = _block_with_damaged_694()
+
+    with caplog.at_level(logging.WARNING, logger='nornir_buildmanager.operations.stosmap'):
+        stosmap_ops.AddMapping(block, 'FinalStosMap', 694, 695)
+
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert '694' in warnings[0].getMessage() and 'TEMAlign' in warnings[0].getMessage()
+    mappings = {int(m.Control): set(m.Mapped) for m in block.GetStosMap('FinalStosMap').Mappings}
+    assert mappings == {694: {695}, 695: {696}}
+
+
+def test_add_to_stos_map_does_not_warn_on_a_good_control(caplog) -> None:
+    block = _block_with_damaged_694()
+
+    with caplog.at_level(logging.WARNING, logger='nornir_buildmanager.operations.stosmap'):
+        stosmap_ops.AddMapping(block, 'FinalStosMap', 696, 694)
+
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
