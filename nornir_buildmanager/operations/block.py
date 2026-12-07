@@ -5365,6 +5365,32 @@ def _record_edited_input_transforms(stage: str, input_group: StosGroupNode) -> b
     return changed
 
 
+def _stos_pair_key(transform_node: TransformNode) -> tuple:
+    """The mapped and control section, channel and filter a stos transform registers."""
+    return (transform_node.MappedSectionNumber, transform_node.MappedChannelName, transform_node.MappedFilterName,
+            transform_node.ControlSectionNumber, transform_node.ControlChannelName, transform_node.ControlFilterName)
+
+
+def _clean_outputs_without_input(stage: str, input_pairs: set[tuple], output_group: StosGroupNode) -> bool:
+    """Clean each transform of ``output_group`` whose pair is not in ``input_pairs``; return True if one was cleaned.
+
+    ScaleStosGroup and LinearBlendStosGroup write one output per input transform, matched by pair, and never removed
+    an output whose input was gone. After a center change SliceToVolume replaces each section's transform with one
+    to the new center, and SliceToVolumeLinear1 kept the old pairs while its input group no longer had them (Docs
+    RC, 2026-12-07). ``input_pairs`` is taken before the stage cleans inputs missing on disk, so only a pair the
+    input group does not name at all is cleaned. Clean keeps locked outputs and honours no-delete mode.
+    """
+    cleaned = False
+    for output_transform in list(iter_stos_group_transforms(output_group)):
+        if _stos_pair_key(output_transform) in input_pairs:
+            continue
+        reason = f"{stage}: its input group no longer has this pair, cleaning: {output_transform.FullPath}"
+        logging.getLogger(__name__ + '.' + stage).info(reason)
+        if output_transform.Clean(reason) is not False:  # False: locked or no-delete, so kept
+            cleaned = True
+    return cleaned
+
+
 def ScaleStosGroup(InputStosGroupNode: StosGroupNode, OutputDownsample: int, OutputGroupName: str,
                    UseMasks: bool | None = None,
                    workers: int | None = None,
@@ -5402,6 +5428,10 @@ def ScaleStosGroup(InputStosGroupNode: StosGroupNode, OutputDownsample: int, Out
     failures: list[str] = []
 
     input_cleaned = False
+    input_pairs = {_stos_pair_key(t) for t in iter_stos_group_transforms(InputStosGroupNode)}
+    if _clean_outputs_without_input("ScaleStosGroup", input_pairs, OutputGroupNode):
+        (yield OutputGroupNode)
+
     for InputTransformNode in iter_stos_group_transforms(InputStosGroupNode):
         if _clean_input_transform_missing_on_disk("ScaleStosGroup", InputTransformNode):
             input_cleaned = True
@@ -5561,6 +5591,10 @@ def LinearBlendStosGroup(InputStosGroupNode: StosGroupNode, OutputGroupName: str
     failures: list[str] = []
 
     input_cleaned = _record_edited_input_transforms("LinearBlendStosGroup", InputStosGroupNode)
+    input_pairs = {_stos_pair_key(t) for t in iter_stos_group_transforms(InputStosGroupNode)}
+    if _clean_outputs_without_input("LinearBlendStosGroup", input_pairs, OutputGroupNode):
+        (yield OutputGroupNode)
+
     for InputTransformNode in iter_stos_group_transforms(InputStosGroupNode):
         if _clean_input_transform_missing_on_disk("LinearBlendStosGroup", InputTransformNode):
             input_cleaned = True
