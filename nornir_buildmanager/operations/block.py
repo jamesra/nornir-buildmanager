@@ -2716,7 +2716,8 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
                 continue
 
             knownControlSections = set(OutputStosMapNode.FindAllControlsForMapped(mappedSection))
-            if knownControlSections == potentialControls:
+            # More than one known control is a loser left beside a winner (see _remove_losing_rows); score again.
+            if knownControlSections == potentialControls and len(knownControlSections) < 2:
                 Logger.info(str(mappedSection) + " -> " + str(knownControlSections) + " was previously mapped, skipping")
                 continue
             else:
@@ -2779,6 +2780,10 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
                 continue
 
             OutputStosMapNode.AddMapping(WinningTransform.ControlSectionNumber, mappedSection)
+            # When the candidates grew (-NumAdjacentSections 1 -> 2) the old row lost but stayed, so the section had
+            # two controls and SliceToVolume kept the old placement (Docs RC, 2026-12-07).
+            _remove_losing_rows(OutputStosMapNode, mappedSection, WinningTransform.ControlSectionNumber, block_node,  # type: ignore[arg-type]
+                                Logger)
 
             OutputSectionMappingNode = nornir_buildmanager.volumemanager.sectionmappingsnode.SectionMappingsNode.Create(
                 attrib=InputSectionMappingNode.attrib)
@@ -2807,6 +2812,31 @@ def _pair_has_locked_transform(block_node: BlockNode, mapped: int, control: int)
         if any(t.Locked for t in stos_group.TransformsForMapping(mapped, control)):
             return True
     return False
+
+
+def _remove_losing_rows(output_map: StosMapNode, mapped: int, winner: int, block_node: BlockNode,
+                        logger: logging.Logger) -> bool:
+    """Remove ``output_map`` rows mapping ``mapped`` onto any control other than ``winner``.
+
+    A row whose pair has a locked transform in any StosGroup stays, with a warning. Returns True when a row was
+    removed.
+    """
+    losers = sorted(c for c in set(output_map.FindAllControlsForMapped(mapped)) if c is not None and c != winner)
+    removed: list[str] = []
+    for control in losers:
+        if _pair_has_locked_transform(block_node, mapped, control):
+            logger.warning("Keeping %s row %d -> %d beside the winner %d -> %d: its transform is locked",
+                           output_map.Name, mapped, control, mapped, winner)
+            continue
+        output_map.RemoveMapping(control=control, mapped=mapped)
+        removed.append(f"{mapped} -> {control}")
+
+    if removed:
+        message = (f"Removed {len(removed)} {output_map.Name} row(s) that lost to {mapped} -> {winner}: "
+                   f"{', '.join(removed)}")
+        logger.info(message)
+        prettyoutput.Log(message)
+    return bool(removed)
 
 
 def _remove_rows_of_dropped_sections(output_map: StosMapNode, input_map: StosMapNode, block_node: BlockNode,
