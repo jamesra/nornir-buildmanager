@@ -1555,29 +1555,23 @@
     </Pipeline>
 
     <Pipeline Name="ReportVolumeBounds"
-              Help="Generate a web page summarizing the output of 2D section mosaics.  Includes prune scores, contrast histograms, and assembled images if any.">
+              Help="Print the bounding box (MinY, MinX, MaxY, MaxX) that the mosaics of the sections in a StosMap cover together, in the coordinates of the given mosaic transform.  Run it on volume-space transforms (e.g. ChannelToVolume) to see the size of the registered volume.  Reads only; changes nothing.">
         <Arguments>
-            <Argument flag="-Channels" dest="ChannelRegEx"
-                      help="Regular expression describing channels to be assembled"
+            <Argument flag="-Channels" dest="ChannelsRegEx"
+                      help="Regular expression describing the channels whose mosaics are included"
                       required="True"/>
-            <Argument flag="-Transforms" dest="TransformsRegEx"
-                      help="Transform defining images into mosaic" required="True"/>
+            <Argument flag="-Transforms" dest="TransformName"
+                      help="Regular expression naming the mosaic transform of each channel (e.g. ChannelToVolume)"
+                      required="True"/>
             <Argument flag="-StosMap" dest="StosMap"
-                      help="Slice-to-slice mapping of transforms.  If not specified only unregistered mosaics are included."
-                      required="False"/>
+                      help="Slice-to-slice map; only sections in the map are included"
+                      required="True"/>
         </Arguments>
-        <Select VariableName="BlockNode" XPath="Block"/>
-        <Iterate VariableName="VolumeStosMap" XPath="Block/StosMap[@Name='#StosMap']">
-
-            <PythonCall Function="block.StosBrute" Root="BlockNode"
-                        OutputGroup="StosBrute#StosBruteDownsample" ChannelsRegEx="#ChannelsRegEx"
-                        FiltersRegEx="#FiltersRegEx" AngleSearchRange="#AngleSearchRange">
-                <Parameters>
-                    <Entry Name="Downsample" Value="#StosBruteDownsample"/>
-                    <Entry Name="refine"/>
-                    <Entry Name="regularize"/>
-                </Parameters>
-            </PythonCall>
+        <Iterate VariableName="BlockNode" XPath="Block">
+            <Select Required="True" VariableName="StosMapNode" Root="BlockNode"
+                    XPath="StosMap[@Name='#StosMap']"/>
+            <PythonCall Function="block.ReportVolumeBounds" stos_map_node="#StosMapNode"
+                        ChannelsRegEx="#ChannelsRegEx" TransformName="#TransformName"/>
         </Iterate>
     </Pipeline>
 

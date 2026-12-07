@@ -5672,12 +5672,22 @@ def __MoveMosaicsToZeroOrigin(StosMosaicTransforms: Iterable[TransformNode], Out
 
 
 def FetchVolumeTransforms(stos_map_node: StosMapNode, ChannelsRegEx: str | None, TransformRegEx: str | None):
+    """Return the mosaic transforms, named by *TransformRegEx*, of matching channels of sections in the StosMap."""
     block_node = stos_map_node.FindParent('Block')  # type: ignore[reportAttributeAccessIssue]
     Channels = block_node.findall('Section/Channel')  # type: ignore[union-attr]
     MatchingChannelNodes = nornir_buildmanager.volumemanager.SearchCollection(Channels, 'Name', ChannelsRegEx)
 
-    MatchingTransformNodes = nornir_buildmanager.volumemanager.SearchCollection(MatchingChannelNodes, 'Name',
+    # Match the pattern against each channel's transforms; matching it against the channels again returned
+    # channel nodes, which MosaicVolume.Load cannot read.
+    ChannelTransforms = (t for channel in MatchingChannelNodes for t in channel.findall('Transform'))
+    MatchingTransformNodes = nornir_buildmanager.volumemanager.SearchCollection(ChannelTransforms, 'Name',
                                                                                 TransformRegEx)
+
+    # StosMapNode has no SectionInMap; a section is in the map when it is a control or a mapped section.
+    sections_in_map: set[int] = set()
+    for mapping in stos_map_node.Mappings:
+        sections_in_map.add(int(mapping.Control))
+        sections_in_map.update(int(m) for m in mapping.Mapped)
 
     StosMosaicTransforms = []
     for transform_node in MatchingTransformNodes:
@@ -5685,7 +5695,7 @@ def FetchVolumeTransforms(stos_map_node: StosMapNode, ChannelsRegEx: str | None,
         if sectionNode is None:
             continue
 
-        if not stos_map_node.SectionInMap(sectionNode.Number):
+        if sectionNode.Number not in sections_in_map:
             continue
 
         StosMosaicTransforms.append(transform_node)
@@ -5693,15 +5703,25 @@ def FetchVolumeTransforms(stos_map_node: StosMapNode, ChannelsRegEx: str | None,
     return StosMosaicTransforms
 
 
-def ReportVolumeBounds(stos_map_node: StosMapNode, ChannelsRegEx: str, TransformName: str, Logger, **kwargs):
+def ReportVolumeBounds(stos_map_node: StosMapNode, ChannelsRegEx: str, TransformName: str, Logger, **kwargs) -> None:
+    """Print the bounding box the StosMap's section mosaics cover together; changes nothing.
+
+    Raises ValueError when no section in the map has a matching channel and transform.
+    """
     StosMosaicTransformNodes = FetchVolumeTransforms(stos_map_node, ChannelsRegEx, TransformName)
+    if not StosMosaicTransformNodes:
+        raise ValueError(
+            f"ReportVolumeBounds: no section in StosMap {stos_map_node.Name} has a channel matching "
+            f"'{ChannelsRegEx}' with a transform matching '{TransformName}'")
 
     # Load takes transform nodes, not paths: it reads FullPath itself and needs the
     # Section and Channel parents to key each section. Passing paths raised
     # AttributeError: 'str' object has no attribute 'FullPath'.
     mosaicToVolume = mosaicvolume.MosaicVolume.Load(StosMosaicTransformNodes)
 
-    return str(mosaicToVolume.VolumeBounds)
+    bounds = str(mosaicToVolume.VolumeBounds)
+    Logger.info("Volume bounds of %d sections in %s: %s", len(StosMosaicTransformNodes), stos_map_node.Name, bounds)
+    print(f"{stos_map_node.Name} ({len(StosMosaicTransformNodes)} sections) volume bounds: {bounds}")
 
 
 def BuildChannelMosaicToVolumeTransform(stos_map_node: StosMapNode,
