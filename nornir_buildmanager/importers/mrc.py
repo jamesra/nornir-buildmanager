@@ -9,6 +9,7 @@ import collections
 import enum
 import errno
 import json
+import math
 import os
 import struct
 import sys
@@ -325,6 +326,17 @@ def _wait_for_tile_tasks(tasks: Sequence, operation: str) -> None:
             raise
 
 
+def _histogram_over_range(img: NDArray, data_range: tuple[float, float], num_bins: int) -> Histogram:
+    """Continuous histogram of *img* over *data_range*; values outside it are counted in the end bins, NaN dropped.
+
+    For float stacks, whose pixels have no bit depth (``HistogramOfArray`` bins 0..2^bpp in whole counts).
+    """
+    (lo, hi) = data_range
+    values = np.clip(np.asarray(img), lo, hi)
+    (counts, _) = np.histogram(values, bins=num_bins, range=(lo, hi))
+    return Histogram.FromArray(counts.tolist(), lo, (hi - lo) / num_bins, integerValues=False)
+
+
 def stage_to_mosaic_offset(stage_pixels: NDArray[np.floating], invert_y: bool = True) -> NDArray[np.floating]:
     """Tile offset (Y, X) in the mosaic from the tile's stage position (X, Y) in pixels.
 
@@ -417,6 +429,8 @@ class MRCImport:
             (yield VolumeObj)
 
         mrcfile: MRCFile = MRCFile.Load(mrc_fullpath)
+        # Float pixels have no bit depth: without -CameraBpp the histogram spans the data, not 0..2^32 (nearly black).
+        histogram_from_data = CameraBpp is None and mrcfile.is_float
         if CameraBpp is None:
             CameraBpp = mrcfile.bytes_per_pixel * 8
         CropBorder = shared.CropBorderForFrame(mrcfile.img_shape, CropTo)
@@ -453,7 +467,7 @@ class MRCImport:
         if added_scale:
             (yield channelObj)
 
-        bpp = CameraBpp
+        bpp = None if histogram_from_data else CameraBpp
         # Legacy tiles are stretched to TargetBpp (8) as IDoc -NoCrush does, whatever the stack's depth (q001076).
         FilterName = f'Raw{TargetBpp}'
 
@@ -481,9 +495,13 @@ class MRCImport:
                     cache_inputs=[mrc_fullpath],
                     histogram_stride=1,
                     legacy_histogram_cache_path=os.path.join(source_dir, histogram_filename))
-                resolved_contrast.append(shared.MinMaxGamma(min=np.around(settings.min),
-                                                            max=np.around(settings.max),
-                                                            gamma=settings.gamma))
+                if histogram_from_data:  # whole counts would round a 0..3.5 stack to 0..4
+                    resolved_contrast.append(shared.MinMaxGamma(min=float(settings.min), max=float(settings.max),
+                                                                gamma=settings.gamma))
+                else:
+                    resolved_contrast.append(shared.MinMaxGamma(min=np.around(settings.min),
+                                                                max=np.around(settings.max),
+                                                                gamma=settings.gamma))
             return resolved_contrast[0]
 
         flip_ud = flip_ud_for_section(SectionNumber, FlipList)
@@ -738,8 +756,12 @@ class MRCImport:
         _wait_for_tile_tasks(tasks, 'cache')
 
     @staticmethod
-    def CalculateHistogram(mrc_obj: str | MRCFile, bpp: float):
-        """Construct a composite histogram from all images in the MRC file"""
+    def CalculateHistogram(mrc_obj: str | MRCFile, bpp: float | None):
+        """Construct a composite histogram from all images in the MRC file.
+
+        *bpp* None (a float stack imported without -CameraBpp) bins the range of the sampled tiles
+        (``SampledDataRange``) instead of 0..2^bpp; values outside it go to the end bins.
+        """
         if isinstance(mrc_obj, str):
             mrc_obj = MRCFile.Load(mrc_obj)
 
@@ -748,8 +770,10 @@ class MRCImport:
         pool = nornir_pools.GetGlobalThreadPool()
         # pool = nornir_pools.GetGlobalSerialPool()
 
+        data_range = MRCImport.SampledDataRange(mrc_obj) if bpp is None else None
+
         num_bins = 256
-        if bpp >= 11:
+        if bpp is None or bpp >= 11:
             num_bins = 2048
 
         def consume(task):
@@ -774,6 +798,8 @@ class MRCImport:
             the buffer's lifetime to the worker, exactly as ExportImage does.
             """
             img = mrc_obj.get_tile_as_numpy_memmap(iTile)  # type: ignore[union-attr]
+            if data_range is not None:
+                return _histogram_over_range(img, data_range, num_bins)
             return nornir_imageregistration.image_stats.HistogramOfArray(
                 img, bpp=bpp, num_bins=num_bins)
 
@@ -797,6 +823,25 @@ class MRCImport:
             consume(pending.popleft())
 
         return composite_histogram
+
+    @staticmethod
+    def SampledDataRange(mrc_obj: MRCFile) -> tuple[float, float]:
+        """(min, max) of the tiles the section noise estimate samples (``shared.NOISE_SAMPLE_TILES``, spread evenly).
+
+        Reads at most that many tiles, not the stack. NaN pixels are ignored; a flat or empty sample gives a range of 1.
+        """
+        lo = math.inf
+        hi = -math.inf
+        for iTile in noise_crush.sample_indices(int(mrc_obj.num_tiles), shared.NOISE_SAMPLE_TILES):  # type: ignore[arg-type]
+            tile = np.asarray(mrc_obj.get_tile_as_numpy_memmap(iTile))
+            finite = tile[np.isfinite(tile)]
+            if finite.size:
+                lo = min(lo, float(finite.min()))
+                hi = max(hi, float(finite.max()))
+            del tile, finite
+        if not math.isfinite(lo):
+            return 0.0, 1.0
+        return lo, hi if hi > lo else lo + 1.0
 
     @classmethod
     def ExportImages(cls, mrc_obj: str | MRCFile, output_dir: str, img_ext: str,
@@ -1141,6 +1186,11 @@ class MRCFile:
             dtype = numpy.dtype(dtype).newbyteorder(self.EndianChar)
 
         return dtype
+
+    @property
+    def is_float(self) -> bool:
+        """True for real floating-point pixels (mode 2): they have no bit depth to set a histogram range from."""
+        return bool(numpy.issubdtype(numpy.dtype(self.pixel_dtype), numpy.floating))
 
     @property
     def pil_pixel_mode(self) -> str:

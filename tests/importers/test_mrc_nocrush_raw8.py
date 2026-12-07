@@ -83,6 +83,24 @@ class TestNoCrushWritesRaw8(unittest.TestCase):
         """Float pixels are stretched like integer ones; -CameraBpp sets the histogram range, as for integers."""
         self._check_raw8(_import(self._tmp(), _frames(np.float32), mode=2, camera_bpp=16))
 
+    def test_float32_stack_without_camera_bpp(self) -> None:
+        """Float pixels have no bit depth: with no -CameraBpp the histogram spans the data, not 0..2^32.
+
+        A stack in 0..3.5 came out nearly black: the auto-level histogram ran 0..2^32 with the default CameraBpp of 32,
+        so every pixel fell in its first bin, and the contrast was rounded to whole counts.
+        """
+        rng = np.random.default_rng(11)
+        gradient = np.linspace(-1.0, 1.0, 64)[None, :, None]
+        frames = np.clip(rng.normal(1.75, 0.3, (4, 64, 64)) + gradient, 0.0, 3.5).astype(np.float32)
+        channel = _import(self._tmp(), frames, mode=2)
+        self._check_raw8(channel)
+        raw8 = channel.GetFilter('Raw8')
+        self.assertLess(float(raw8.MaxIntensityCutoff), 4.0)
+        self.assertGreater(float(raw8.MaxIntensityCutoff), float(raw8.MinIntensityCutoff))
+        for im in _tiles(raw8):
+            with im:
+                self.assertGreater(float(np.asarray(im).mean()), 64)  # mid-grey on average, not nearly black
+
 
 class TestSameStretchAsIDoc(unittest.TestCase):
     """A tile's Raw8 PNG holds the pixels IDoc's ConvertImagesInDict writes for the same raw tile and contrast."""
