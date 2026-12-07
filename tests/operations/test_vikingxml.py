@@ -118,10 +118,22 @@ def test_parse_stos_sets_num_stos_for_multiple_groups() -> None:
     assert len(_nested_stos(output)) == 2
 
 
-def test_parse_stos_skips_missing_group() -> None:
-    output = _parse_stos(['GroupA', 'MissingGroup'], group_names=['GroupA'])
-    assert output.attrib['num_stos'] == '1'
-    assert _stos_group_names(output) == ['GroupA']
+@pytest.mark.parametrize('stos_map, stos_groups, expected', [
+    ('WrongMap', ['GroupA'], r"StosMap 'WrongMap' is not in the volume; existing StosMaps: TestMap"),
+    ('TestMap', ['GroupA', 'MissingGroup'],
+     r"StosGroup 'MissingGroup' is not in the volume; existing StosGroups: GroupA, GroupB"),
+], ids=['map', 'group'])
+def test_a_wrong_stos_map_or_group_fails_before_anything_is_written(tmp_path, stos_map: str, stos_groups: list[str],
+                                                                    expected: str) -> None:
+    """A wrong -StosMap wrote a VikingXML with no StosGroups and a wrong -StosGroup only logged; both exited 0."""
+    volume = _build_volume_with_stos_groups(['GroupA', 'GroupB'], volume_path=str(tmp_path))
+    for name in ('GroupA', 'GroupB'):
+        _write_pending_stos_files(volume, name)
+    with pytest.raises(NornirUserException, match=expected):
+        vikingxml.CreateVikingXML(StosMapName=stos_map, StosGroupName=stos_groups, VolumeNode=volume,
+                                  OutputFile="Test")
+    assert not os.path.exists(os.path.join(str(tmp_path), 'Test.VikingXML'))
+    assert not os.path.exists(os.path.join(str(tmp_path), 'TEM', 'GroupA.zip'))
 
 
 @pytest.mark.parametrize('stos_group_name', [None, []])

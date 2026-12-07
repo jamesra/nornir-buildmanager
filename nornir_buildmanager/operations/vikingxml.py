@@ -463,6 +463,8 @@ def ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName,
         prettyoutput.Log("No StosGroupName specified, not adding stos")
         return missing
 
+    _require_stos_map_and_groups(InputVolumeNode, StosMapName, stos_group_names)
+
     num_stos = 0
     prettyoutput.Log("Adding Slice-to-slice transforms\n")
     for stos_group_name in stos_group_names:
@@ -470,6 +472,25 @@ def ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName,
 
     OutputVolumeNode.attrib["num_stos"] = '%g' % num_stos
     return missing
+
+
+def _require_stos_map_and_groups(InputVolumeNode, stos_map_name: str, stos_group_names: list[str]) -> None:
+    """Raise NornirUserException, listing the existing ones, when the StosMap or a StosGroup is not in the volume.
+
+    A wrong -StosMap wrote a VikingXML with no StosGroups and a wrong -StosGroup only logged "not found"; both
+    exited 0 (Docs RC, 2026-12-06). Called before any zip or VikingXML is written.
+    """
+    map_names = [node.attrib.get('Name', '') for node in InputVolumeNode.findall('Block/StosMap')]
+    if stos_map_name not in map_names:
+        raise NornirUserException(f"CreateVikingXML: StosMap '{stos_map_name}' is not in the volume; existing "
+                                  f"StosMaps: {', '.join(sorted(set(map_names))) or 'none'}")
+
+    group_names = {node.attrib.get('Name', '') for node in InputVolumeNode.findall('Block/StosGroup')}
+    unknown = [name for name in stos_group_names if name not in group_names]
+    if unknown:
+        raise NornirUserException(f"CreateVikingXML: StosGroup {', '.join(repr(name) for name in unknown)} "
+                                  f"{'is' if len(unknown) == 1 else 'are'} not in the volume; existing StosGroups: "
+                                  f"{', '.join(sorted(group_names)) or 'none'}")
 
 
 def _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName: str, StosGroupName: str,
