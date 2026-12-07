@@ -623,3 +623,42 @@ def test_a_rebuild_drops_a_default_stos_group_that_is_no_longer_exported(caplog:
         assert '"GroupB"' in warnings[0] and 'GroupA' in warnings[0]
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _write_text(path: str, text: str) -> str:
+    with open(path, 'w', encoding='utf-8') as handle:
+        handle.write(text)
+    return path
+
+
+def test_about_xml_merges_into_direct_children_only(tmp_path) -> None:
+    """An About.xml <Scale> under <Volume> merges into the Volume's own Scale, not into nested ones of that name."""
+    volume_xml = _write_text(os.path.join(str(tmp_path), 'V.VikingXML'),
+                             '<Volume Name="V"><Sections><Section Number="1">'
+                             '<Scale UnitsOfMeasure="nm" UnitsPerPixel="4"/></Section></Sections></Volume>')
+    about_xml = _write_text(os.path.join(str(tmp_path), 'About.xml'),
+                            '<Volume host="http://h/v"><Scale UnitsOfMeasure="nm" Source="about"/></Volume>')
+
+    vikingxml.MergeAboutXML(volume_xml, about_xml)
+
+    root = ETree.parse(volume_xml).getroot()
+    nested = root.find('Sections/Section/Scale')
+    assert nested is not None and 'Source' not in nested.attrib, 'merged into a nested element'
+    top = root.find('Scale')
+    assert top is not None and top.attrib.get('Source') == 'about', 'the Volume had no Scale of its own: it is added'
+
+
+def test_about_xml_root_mismatch_is_logged(tmp_path, caplog: pytest.LogCaptureFixture) -> None:
+    volume_xml = _write_text(os.path.join(str(tmp_path), 'V.VikingXML'), '<Volume Name="V" Version="2"/>')
+    about_xml = _write_text(os.path.join(str(tmp_path), 'About.xml'),
+                            '<Volume Name="Other" host="http://h/v" Owner="lab"><Note/></Volume>')
+
+    with caplog.at_level(logging.INFO):
+        url = vikingxml.MergeAboutXML(volume_xml, about_xml)
+
+    root = ETree.parse(volume_xml).getroot()
+    assert url == 'http://h/v/' and root.attrib.get('path') == 'http://h/v/', 'the host is still applied'
+    assert 'Owner' not in root.attrib and root.find('Note') is None
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert 'Name="Other"' in warnings[0] and '"V"' in warnings[0] and 'skipped' in warnings[0]

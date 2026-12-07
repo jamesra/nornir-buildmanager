@@ -945,6 +945,17 @@ def MergeAboutXML(volumeXML, aboutXML):
         prettyoutput.Log("Relative path: " + relPath)
         Url = UpdateVolumePath(volumeNode, aboutNode, relPath)
 
+    # A root that does not match skips the whole About.xml except its host; that was silent (Docs RC, 2026-12-06).
+    mismatched = _MismatchedAttributes(volumeNode, aboutNode)
+    if aboutNode.nodeName != volumeNode.nodeName:
+        logging.getLogger(__name__).warning(
+            f"{aboutXML}: root element <{aboutNode.nodeName}> is not <{volumeNode.nodeName}>; skipped its contents")
+    elif mismatched:
+        shown = ', '.join(f'{name}="{aboutNode.getAttribute(name)}" (export has "{volumeNode.getAttribute(name)}")'
+                          for name in mismatched)
+        logging.getLogger(__name__).warning(
+            f"{aboutXML}: {shown} does not match the export; skipped its other attributes and child elements "
+            "(only the host was applied)")
     MergeElements(volumeNode, aboutNode)
 
     prettyoutput.Log("")
@@ -968,9 +979,12 @@ def MergeChildren(volumeParent, aboutParent):
         if (aboutElement.nodeName is None):
             break
 
-        volumeElements = volumeParent.getElementsByTagName(aboutElement.nodeName)
+        # Direct children only: getElementsByTagName searched every descendant, so an About.xml <Scale> under
+        # <Volume> was merged into the Scale of each nested Pyramid and Tileset (Docs RC, 2026-12-06).
+        volumeElements = [child for child in volumeParent.childNodes
+                          if child.nodeType == child.ELEMENT_NODE and child.nodeName == aboutElement.nodeName]
         # The volume doesn't have any elements like this.  Add them
-        if (volumeElements.length == 0):
+        if len(volumeElements) == 0:
             newNode = aboutElement.cloneNode(True)
             prettyoutput.Log('NewNode' + newNode.toxml())
             volumeParent.insertBefore(newNode, volumeParent.firstChild)
@@ -979,6 +993,14 @@ def MergeChildren(volumeParent, aboutParent):
                 MergeElements(volElement, aboutElement)
 
         aboutElement = aboutElement.nextSibling
+
+
+def _MismatchedAttributes(volumeElement, aboutElement) -> list[str]:
+    """Names of the attributes both elements have, with different values (why ElementsEqual is False)."""
+    if not aboutElement.hasAttributes():
+        return []
+    return [name for name in aboutElement.attributes.keys()
+            if volumeElement.hasAttribute(name) and volumeElement.getAttribute(name) != aboutElement.getAttribute(name)]
 
 
 # Compare the attributes of two elements and return true if they match
