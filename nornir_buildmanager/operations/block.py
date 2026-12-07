@@ -19,6 +19,7 @@ import subprocess
 import time
 import typing
 from enum import Enum
+from xml.parsers.expat import ExpatError
 
 from nornir_buildmanager.exceptions import MissingMaskError, NornirUserException
 import nornir_buildmanager.no_delete as _no_delete_mod
@@ -49,6 +50,7 @@ from nornir_imageregistration.views import TransformWarpView
 import nornir_imageregistration.settings
 import nornir_pools
 from nornir_shared import files, misc, plot, prettyoutput
+from nornir_shared.histogram import Histogram
 import nornir_shared
 from nornir_imageregistration.settings import AngleSearchRange
 from nornir_buildmanager.progress import report_iterate, report_iterate_complete
@@ -2295,8 +2297,9 @@ def CalculateStosGroupWarpMeasurementImages(Parameters, stos_map_node: StosMapNo
                     WarpImageNode.SetTransform(StosTransformNode)
                     SaveRequired = True
 
-                if not (os.path.exists(WarpHistogramNode.DataFullPath) and os.path.exists(
-                        WarpHistogramNode.ImageFullPath)):
+                if not (os.path.exists(WarpHistogramNode.DataFullPath)
+                        and os.path.exists(WarpHistogramNode.ImageFullPath)
+                        and _warp_histogram_has_continuous_bins(WarpHistogramNode.DataFullPath)):
 
                     if twarpView is None:
                         twarpView = TransformWarpView(StosTransformNode.FullPath)
@@ -2324,6 +2327,20 @@ def CalculateStosGroupWarpMeasurementImages(Parameters, stos_map_node: StosMapNo
         return block_node  # type: ignore[return-value]
     else:
         return group_node
+
+
+def _warp_histogram_has_continuous_bins(data_path: str) -> bool:
+    """True when a warpHistogram_*.xml was written with continuous (IntegerValues="False") bins.
+
+    Files written before 2026-12-06 binned the angles as integers, so each of the 120 bins was one radian wider and
+    they covered 0..72 degrees instead of 0..15. Those files read as IntegerValues True (stated or absent), so
+    CalculateStosGroupWarpMetrics rebuilds them; an unreadable file is rebuilt too.
+    """
+    try:
+        h = Histogram.Load(data_path)
+    except (OSError, ExpatError):
+        return False
+    return h is not None and not h.IntegerValues
 
 
 def _merge_refine_quality_summary(output_stos_path: str) -> None:

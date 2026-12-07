@@ -50,3 +50,39 @@ def test_warp_histogram_plot_is_degrees_data_is_radians(tmp_path, monkeypatch: p
 
     assert plotted_h.Bins == saved.Bins
     assert plotted_h.BinWidth == pytest.approx(np.degrees(saved.BinWidth))
+
+
+def test_new_histogram_has_120_bins_over_0_to_pi_over_12(tmp_path) -> None:
+    helpers = _load_warp_metrics_helpers()
+    volume_dir = helpers.make_volume(str(tmp_path))
+    helpers._run(volume_dir)
+
+    saved = histogram.Histogram.Load(helpers._mapping(volume_dir).find('Histogram').DataFullPath)
+    assert saved is not None
+    assert not saved.IntegerValues
+    assert saved.NumBins == 120
+    assert saved.MinValue == 0
+    assert saved.BinValue(119, fraction=1.0) == pytest.approx(np.pi / 12.0)
+
+
+def test_old_integer_bin_histogram_is_rebuilt(tmp_path) -> None:
+    """A warpHistogram_*.xml written with integer bins (0..72 degrees) is rebuilt on the next run, no hand cleanup."""
+    helpers = _load_warp_metrics_helpers()
+    volume_dir = helpers.make_volume(str(tmp_path))
+    helpers._run(volume_dir)
+    data_path = helpers._mapping(volume_dir).find('Histogram').DataFullPath
+
+    old = histogram.Histogram.Init(0, np.pi / 12.0, 120)  # the format written before 2026-12-06
+    old.Add([0.5])  # one radian-wide bin: lands in bin 47, about 27 degrees on the old axis
+    for xml_text in (old.ToXML(), old.ToXML().replace(' IntegerValues="True"', '')):  # stated, then absent
+        with open(data_path, 'w') as handle:
+            handle.write(xml_text)
+
+        helpers._run(volume_dir)
+
+        rebuilt = histogram.Histogram.Load(data_path)
+        assert rebuilt is not None
+        assert not rebuilt.IntegerValues
+        assert rebuilt.NumBins == 120
+        assert rebuilt.BinWidth == pytest.approx(np.pi / 12.0 / 120)
+        assert len(list(helpers._mapping(volume_dir).findall('Histogram'))) == 1
