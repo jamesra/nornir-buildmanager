@@ -68,13 +68,18 @@ def _write_pending_stos_files(volume: VolumeNode, group_name: str) -> list[str]:
 
 def _parse_stos(stos_group_name: str | list[str] | None,
                 group_names: list[str] | None = None) -> ETree.Element:
+    """ParseStos on a volume whose groups' .stos files exist (in a temporary folder)."""
     if group_names is None:
         group_names = ['GroupA', 'GroupB']
     output_volume = ETree.Element('Volume', {'Version': '2', 'num_stos': '0'})
-    vikingxml.ParseStos(_build_volume_with_stos_groups(group_names),
-                        output_volume,
-                        'TestMap',
-                        stos_group_name)
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        volume = _build_volume_with_stos_groups(group_names, volume_path=temp_dir)
+        for name in group_names:
+            _write_pending_stos_files(volume, name)
+        vikingxml.ParseStos(volume, output_volume, 'TestMap', stos_group_name)
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
     return output_volume
 
 
@@ -165,11 +170,46 @@ def test_parse_stos_creates_zip_with_map_filtered_members() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def test_parse_stos_omits_zip_when_sources_missing() -> None:
-    output = _parse_stos('GroupA', group_names=['GroupA'])
-    group = output.find('StosGroup')
-    assert group is not None
-    assert 'zip' not in group.attrib
+def test_parse_stos_omits_a_group_whose_sources_are_all_missing() -> None:
+    output = ETree.Element('Volume', {'num_stos': '0'})
+    missing = vikingxml.ParseStos(_build_volume_with_stos_groups(['GroupA'], volume_path='/nonexistent-volume'),
+                                  output, 'TestMap', 'GroupA')
+    assert output.find('StosGroup') is None
+    assert output.attrib['num_stos'] == '0'
+    assert missing == [], 'a missing file is logged, not raised: the rest of the volume is usable'
+
+
+def test_a_missing_stos_is_left_out_of_both_the_vikingxml_and_the_zip(tmp_path,
+                                                                     caplog: pytest.LogCaptureFixture) -> None:
+    """The zip skipped a missing .stos while the VikingXML still listed it (Docs RC, 2026-12-06)."""
+    volume = _build_volume_with_stos_groups(['GroupA'], volume_path=str(tmp_path))
+    block = volume.find('Block')
+    assert block is not None
+    block.GetChildByAttrib('StosMap', 'Name', 'TestMap').append(MappingNode.Create(6, [7]))
+    group = block.GetChildByAttrib('StosGroup', 'Name', 'GroupA')
+    mapping = SectionMappingsNode.Create(MappedSectionNumber=7)
+    absent = TransformNode.Create(Name="stos", Type="Grid", Path="GroupA-7-6.stos")
+    absent.ControlSectionNumber = 6
+    absent.MappedSectionNumber = 7
+    mapping.append(absent)
+    group.append(mapping)
+    written = _write_pending_stos_files(volume, 'GroupA')
+    os.remove(absent.FullPath)
+    (present,) = [path for path in written if path != absent.FullPath]
+
+    output = ETree.Element('Volume', {'num_stos': '0'})
+    with caplog.at_level(logging.INFO):
+        missing = vikingxml.ParseStos(volume, output, 'TestMap', 'GroupA')
+
+    assert missing == []
+    listed = {node.attrib['path'] for node in output.findall('StosGroup/stos')}
+    assert listed == {os.path.basename(present)}
+    assert output.attrib['num_stos'] == '1'
+    assert set(_zip_members(os.path.join(block.FullPath, 'GroupA.zip'))) == listed
+
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1
+    assert '7 -> 6' in errors[0] and 'GroupA' in errors[0] and absent.FullPath in errors[0]
 
 
 def test_parse_stos_skips_zip_rewrite_when_fresh() -> None:
@@ -454,9 +494,10 @@ def test_the_swapped_in_vikingxml_has_the_bytes_the_in_place_writes_made(tmp_pat
     assert _read_bytes(os.path.join(volume_dir, 'Test.VikingXML')) == _read_bytes(in_place)
 
 
-def test_parse_stos_returns_mappings_without_transform() -> None:
+def test_parse_stos_returns_mappings_without_transform(tmp_path) -> None:
     """A StosMap pair with no transform in the group is reported, not silently dropped (RC1 2026-12-01)."""
-    volume = _build_volume_with_stos_groups(['GroupA'])
+    volume = _build_volume_with_stos_groups(['GroupA'], volume_path=str(tmp_path))
+    _write_pending_stos_files(volume, 'GroupA')
     block = volume.find('Block')
     assert block is not None
     block.GetChildByAttrib('StosMap', 'Name', 'TestMap').append(MappingNode.Create(5, [6]))

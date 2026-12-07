@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
 import xml.etree.ElementTree as ETree
 from unittest import mock
@@ -146,7 +148,10 @@ class TestParseChannelsProgress(unittest.TestCase):
 
 class TestParseStosProgress(unittest.TestCase):
     def test_parse_stos_group_reports_path_and_complete(self) -> None:
-        volume = VolumeNode.Create(Name="TestVolume", Path="/tmp/test-volume")
+        # The .stos must exist: a missing one is left out of the VikingXML.
+        temp_dir = tempfile.TemporaryDirectory(prefix="nornir-vikingxml-progress-")
+        self.addCleanup(temp_dir.cleanup)
+        volume = VolumeNode.Create(Name="TestVolume", Path=temp_dir.name)
         block = BlockNode.Create(Name="TEM", Path="TEM")
         volume.append(block)
 
@@ -162,6 +167,9 @@ class TestParseStosProgress(unittest.TestCase):
         section_mapping.append(transform)
         group.append(section_mapping)
         block.append(group)
+        os.makedirs(os.path.dirname(transform.FullPath), exist_ok=True)
+        with open(transform.FullPath, "w", encoding="utf-8") as handle:
+            handle.write("stos\n")
 
         output = ETree.Element("Volume", {"num_stos": "0"})
 

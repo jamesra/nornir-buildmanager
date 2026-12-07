@@ -56,20 +56,39 @@ def _stos_group_zip_fullpath(block_node, stos_group) -> str:
 
 
 def _pending_stos_members(pending: list[tuple]) -> list[tuple[str, str]]:
-    """Build ``(source_fullpath, arcname)`` for pending transforms that exist on disk.
+    """Build ``(source_fullpath, arcname)`` for pending transforms (their files exist: see ``_drop_missing_stos``).
 
     Arcnames are the ``.stos`` basename only (archive root, no subfolders) so Viking
     can open members by the same name as ``stos/@path``.
     """
-    members: list[tuple[str, str]] = []
-    for _block_node, _stos_group, transform in pending:
-        source = transform.FullPath
-        arcname = os.path.basename(transform.Path)
-        if not os.path.isfile(source):
-            prettyoutput.Log(f"Skipping missing .stos for VikingXML zip: {source}")
+    return [(transform.FullPath, os.path.basename(transform.Path)) for _block_node, _stos_group, transform in pending]
+
+
+def _drop_missing_stos(pending: list[tuple], stos_group_name: str) -> list[tuple]:
+    """Return the pending transforms whose .stos file exists; log one error for each that is missing.
+
+    A missing file was left out of the group zip but still listed in the VikingXML, so the two disagreed (Docs RC,
+    2026-12-06). It is now left out of both. The export goes on: the rest of the volume is still usable.
+    The files are checked on a bounded thread pool, because each check is a NAS round trip.
+    """
+    if not pending:
+        return pending
+    paths = [transform.FullPath for _block_node, _stos_group, transform in pending]
+    with nornir_pools.InstrumentedThreadPoolExecutor('vikingxml-stos-exists',
+                                                     max_workers=min(link_prefetch.DEFAULT_MAX_WORKERS, len(paths)),
+                                                     thread_name_prefix='vikingxml-stos-exists') as pool:
+        exists = list(pool.map(os.path.isfile, paths))
+
+    kept: list[tuple] = []
+    for record, path, found in zip(pending, paths, exists):
+        if found:
+            kept.append(record)
             continue
-        members.append((source, arcname))
-    return members
+        transform = record[2]
+        prettyoutput.LogErr(f"StosGroup {stos_group_name}: .stos for {int(transform.SourceSectionNumber)} -> "
+                            f"{int(transform.TargetSectionNumber)} is missing at {path}; left out of the VikingXML "
+                            "and the group zip")
+    return kept
 
 
 def _normalize_zip_member_name(name: str) -> str:
@@ -498,6 +517,7 @@ def _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName: str, S
 
                 pending.append((BlockNode, StosGroup, transform))
 
+    pending = _drop_missing_stos(pending, StosGroupName)
     if not pending:
         return 0
 
