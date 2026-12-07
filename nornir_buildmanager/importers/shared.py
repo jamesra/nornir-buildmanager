@@ -57,7 +57,9 @@ NOISE_CACHE_SUFFIX: str = '.noise.json'
 # Tiles sampled per section for the noise estimate; exposure is section-wide.
 NOISE_SAMPLE_TILES: int = 16
 # Per-tile brightness gains solved before the crush, next to Histogram.xml: Histogram.gains.json
-GAINS_CACHE_VERSION: int = 5  # 5: shading drift solved per capture window (tile_gains); 4: clipped tiles as captured
+# 6: shading-drift gate reads the fall below the most overlaps used (RC2 850); 5: shading drift solved per capture
+# window (tile_gains); 4: clipped tiles as captured
+GAINS_CACHE_VERSION: int = 6
 #: A tile with more than this fraction of its pixels clipped (the source maximum) is overexposed film: its overlaps
 #: carry no gain, and the gain its capture-order neighbours lend it is meaningless (RC3 1606: 0.31-2.1 across pure
 #: film, a different grey per capture run). It is quantized as captured, like a tile too dim to correct.
