@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ElementTree
 from dataclasses import dataclass, field
 from typing import Generator, Iterable, cast
 
-from nornir_buildmanager.exceptions import NornirUserException
+from nornir_buildmanager.exceptions import NornirUserException, UnreadableLinkedMetadataError
 from nornir_buildmanager.progress import report_iterate, report_iterate_complete
 from nornir_buildmanager.templates import Current as templates
 from nornir_buildmanager.volumemanager import (
@@ -521,7 +521,21 @@ def _get_or_create_block(volume: VolumeNode) -> BlockNode:
 
 
 def _get_or_create_section(block: BlockNode, number: int) -> SectionNode:
-    added, section = block.GetOrCreateSection(number)
+    """The block's section *number*, created when absent.
+
+    A section whose VolumeData.xml is missing (an import stopped after moving its files, before writing the XML)
+    keeps its link as unreadable; the import rebuilds that XML from the files, so the link is dropped and the
+    section built again. A damaged VolumeData.xml still stops the import with UnreadableLinkedMetadataError.
+    """
+    try:
+        added, section = block.GetOrCreateSection(number)
+    except UnreadableLinkedMetadataError:
+        path = block.ReleaseMissingLink(f"Section_Link[@Number='{number}']")
+        if path is None:
+            raise
+        logger.info("Section %d (%s) has no VolumeData.xml; rebuilding it from the files in %s",
+                    number, path, os.path.join(block.FullPath, path))
+        added, section = block.GetOrCreateSection(number)
     return section
 
 

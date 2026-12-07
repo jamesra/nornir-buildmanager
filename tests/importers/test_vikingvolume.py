@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ElementTree
 
 from PIL import Image
 
-from nornir_buildmanager.exceptions import NornirUserException
+from nornir_buildmanager.exceptions import NornirUserException, UnreadableLinkedMetadataError
 from nornir_buildmanager.importers import vikingvolume
 from nornir_buildmanager.volumemanager import VolumeManager
 from nornir_imageregistration.files.mosaicfile import MosaicFile
@@ -303,6 +303,17 @@ class VikingVolumeAdoptTests(unittest.TestCase):
             self.assertTrue(channel.GetFilter(filter_name).Locked, filter_name)
         self.assertIsNone(channel.GetFilter('VikingTEM'))
         self.assertTrue(channel.GetFilter('Leveled').HasTileset)
+
+    def test_resume_stops_on_damaged_section_xml(self) -> None:
+        """A damaged (not missing) section VolumeData.xml is not rebuilt over: the re-import raises."""
+        _run_import(self.dest, self.source)
+        section_xml = os.path.join(self.dest, 'TEM', '0001', 'VolumeData.xml')
+        with open(section_xml, 'wb') as f:
+            f.write(b'<Section Number="1" Path="0001"><Channel')
+        damaged = _md5(section_xml)
+        with self.assertRaises(UnreadableLinkedMetadataError):
+            _run_import(self.dest, self.source)
+        self.assertEqual(_md5(section_xml), damaged)
 
     def test_relocate_vikingtem_tileset_onto_leveled(self) -> None:
         _run_import(self.dest, self.source)

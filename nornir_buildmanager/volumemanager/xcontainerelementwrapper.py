@@ -98,6 +98,9 @@ class XContainerElementWrapper(XResourceElementWrapper):
     # stays a child (so saves keep it), is not loaded again, and a lookup that reaches it raises.
     _unreadable_links: dict[tuple[str, str], str] | None = None
 
+    # The subset of _unreadable_links whose VolumeData.xml was missing (FileNotFoundError), not damaged.
+    _missing_xml_links: frozenset[tuple[str, str]] = frozenset()
+
     def _volume_dir(self) -> str:
         """FullPath of the root of the tree this container is in (the volume, when loaded from one)."""
         root = self
@@ -128,7 +131,27 @@ class XContainerElementWrapper(XResourceElementWrapper):
             return
         message = _unreadable_link_message(container_path, self._volume_dir(), e)
         self._unreadable_links = {**(self._unreadable_links or {}), key: message}
+        if isinstance(e, FileNotFoundError):
+            self._missing_xml_links = self._missing_xml_links | {key}
         prettyoutput.LogErr(message)
+
+    def ReleaseMissingLink(self, xpath: str) -> str | None:
+        """Drop the kept link matching *xpath* when its VolumeData.xml was missing, not damaged.
+
+        Only for a caller that rebuilds the container from its files at once (an import resumed after its files
+        were moved but before the XML was written). Returns the dropped link's Path, or None when no kept link
+        matches or its file is damaged or unreadable for another reason; that link stays and lookups still raise.
+        """
+        if not self._missing_xml_links:
+            return None
+        for link in ElementTree.Element.findall(self, xpath):
+            key = _link_key(link)
+            if key in self._missing_xml_links:
+                self.remove(link)
+                self._missing_xml_links = self._missing_xml_links - {key}
+                del self._unreadable_links[key]  # type: ignore[union-attr]
+                return key[1]  # type: ignore[index]
+        return None
 
     def RaiseIfUnreadableLinks(self, link_nodes: list[ElementTree.Element]) -> None:
         """Raise UnreadableLinkedMetadataError when any of *link_nodes* is a kept, unreadable stub of ours."""
