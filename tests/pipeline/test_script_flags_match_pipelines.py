@@ -9,11 +9,16 @@ This parses every command and checks each pipeline name and ``-Flag`` against ``
   --then <Pipeline> <args> ...`` command.
 
 Comment lines (``REM``, ``::``, ``#``) are skipped. Positional args (``%2``, paths) and shell variables are not
-checked.
+checked by name; for the parse check they become ``1``.
+
+Each command must also parse with its pipeline's own argument parser (required flags, value types, stray
+positionals), and the scripts in ``PAIRED_SCRIPTS`` must run the same steps in their .cmd and .sh forms.
 """
 
 from __future__ import annotations
 
+import contextlib
+import io
 import re
 import shlex
 import unittest
@@ -22,7 +27,11 @@ from pathlib import Path
 from typing import NamedTuple
 
 import nornir_buildmanager.config
-from nornir_buildmanager.build import _ROOT_FLAGS_NO_VALUE, _ROOT_FLAGS_WITH_VALUE
+from nornir_buildmanager.build import (
+    _ROOT_FLAGS_NO_VALUE,
+    _ROOT_FLAGS_WITH_VALUE,
+    BuildParserRoot,
+)
 
 PIPELINES_XML = Path(nornir_buildmanager.config.__file__).parent / 'Pipelines.xml'
 SCRIPTS_DIR = Path(__file__).resolve().parents[2] / 'scripts'
@@ -35,6 +44,10 @@ FLAG_RE = re.compile(r'^-[A-Za-z]')
 RETIRED_HELP_RE = re.compile(r'^\s*(deprecated|ignored)\b', re.IGNORECASE)
 CMD_COMMENT_RE = re.compile(r'^\s*(rem\b|::|#)', re.IGNORECASE)
 CMD_COMMAND_RE = re.compile(r'^\s*@?nornir-build\s+%1\s+(?P<rest>.*)$')
+# A script's own arguments: %1 in .cmd, $VOLUME_DIR or ${VOLUME_DIR} in .sh.
+SCRIPT_VARIABLE_RE = re.compile(r'%\d|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?')
+# Scripts kept as a .cmd and .sh pair with the same steps.
+PAIRED_SCRIPTS = ('TEMAlign', 'TEMBuildQuantized', 'TEMBuildLegacy', 'CMPBuild', 'CMPAlign', 'CMPIntoTEMAlign')
 
 
 class ScriptCommand(NamedTuple):
@@ -106,6 +119,28 @@ def sh_commands(path: Path) -> list[ScriptCommand]:
     return commands
 
 
+def script_argument_value(arg: str) -> str:
+    """The value a script argument reaches nornir-build with: script arguments (%1, $VOLUME_DIR) become 1, cmd quotes
+    are dropped."""
+    arg = SCRIPT_VARIABLE_RE.sub('1', arg)
+    if len(arg) >= 2 and arg[0] == arg[-1] == '"':
+        arg = arg[1:-1]
+    return arg
+
+
+def comparable_steps(commands: list[ScriptCommand]) -> list[str]:
+    """One line per step, with batch arguments (%1) and shell variables ($VOLUME_DIR) both written <arg>.
+
+    Optional shell arrays (``${ALIGN_EXTRA[@]...}``) are dropped; they hold options the .cmd scripts do not have.
+    """
+    steps: list[str] = []
+    for command in commands:
+        args = [script_argument_value(SCRIPT_VARIABLE_RE.sub('<arg>', arg)).replace('\\', '/')
+                for arg in command.args if '[@]' not in arg]
+        steps.append(' '.join([command.pipeline, *args]))
+    return steps
+
+
 def all_script_commands() -> list[ScriptCommand]:
     """Every pipeline command in scripts/*.cmd and scripts/*.sh."""
     commands: list[ScriptCommand] = []
@@ -122,7 +157,7 @@ class TestScriptFlagsMatchPipelines(unittest.TestCase):
     def test_scripts_found(self) -> None:
         """The parser finds commands in the scripts that hold them (guards against a parser that finds nothing)."""
         scripts = {c.script for c in all_script_commands()}
-        for name in ('TEMAlign.cmd', 'TEMAlign.sh', 'TEMBuildQuantized.sh', 'CMPBuild.cmd'):
+        for name in ('TEMAlign.cmd', 'TEMAlign.sh', 'TEMBuildQuantized.sh', 'CMPBuild.cmd', 'CMPBuild.sh'):
             self.assertIn(name, scripts)
 
     def test_pipelines_and_flags_exist(self) -> None:
@@ -138,6 +173,36 @@ class TestScriptFlagsMatchPipelines(unittest.TestCase):
                 if FLAG_RE.match(arg) and arg not in flags:
                     problems.append(f'{command.script}: {command.pipeline} has no flag {arg}')
         self.assertEqual([], problems, '\n'.join(problems))
+
+    def test_commands_parse(self) -> None:
+        """Every script command parses with its pipeline's own argument parser.
+
+        Docs RC (2026-12-07): CMPBuild.cmd's ImportPMG lacked the required -Scale, CMPIntoTEMAlign.cmd passed
+        CreateStosGroup positional arguments, and "-min_blend 0.05-travel_limit 512" gave -min_blend a value
+        that is not a float. Every flag existed, so the flag check above passed.
+        """
+        parser = BuildParserRoot()
+        problems: list[str] = []
+        for command in all_script_commands():
+            args = [command.pipeline, 'volume'] + [script_argument_value(arg) for arg in command.args
+                                                   if '[@]' not in arg]  # optional shell arrays
+            stderr = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(stderr):
+                    parser.parse_args(args)
+            except SystemExit:
+                error = stderr.getvalue().strip().splitlines()
+                problems.append(f'{command.script}: {command.pipeline}: {error[-1] if error else "parse failed"}')
+        self.assertEqual([], problems, '\n'.join(problems))
+
+    def test_cmd_and_sh_pairs_have_the_same_steps(self) -> None:
+        """Each paired .cmd and .sh script runs the same pipelines with the same arguments, in the same order."""
+        for name in PAIRED_SCRIPTS:
+            with self.subTest(script=name):
+                cmd_steps = comparable_steps(cmd_commands(SCRIPTS_DIR / f'{name}.cmd'))
+                sh_steps = comparable_steps(sh_commands(SCRIPTS_DIR / f'{name}.sh'))
+                self.assertTrue(cmd_steps, f'{name}.cmd has no commands')
+                self.assertEqual(cmd_steps, sh_steps)
 
     def test_no_deprecated_or_ignored_flags(self) -> None:
         """No script passes a flag Pipelines.xml keeps only for old command lines (help "Deprecated..."/"Ignored...")."""

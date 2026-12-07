@@ -1,23 +1,33 @@
-REM Be sure to adjust the downsample level to match the level used to align the CMP and TEM images. 
-REM This example uses a downsample value of 8 for the inputs.
+REM Usage: CMPIntoTEMAlign.cmd <volume folder>, after TEMAlign has aligned the TEM sections.
+REM TEMAlign builds the volume from Grid16 and SliceToVolume chains the pairs in FinalStosMap, so each CMP
+REM section's .stos is added at downsample 16 and its pair is added to FinalStosMap.
+REM TEMAlign's SelectBestRegistrationChain rewrites FinalStosMap without the CMP pairs: run this script again
+REM after every TEMAlign.
 
 title Create CMP Slice-to-slice alignment Group
-nornir-build %1 CreateStosGroup CMP 8
+nornir-build %1 CreateStosGroup -StosGroup CMP -Downsample 16
 
-title TODO: Add .stos transforms to the Slice-to-slice alignment group
-REM Below is a template for .stos files.  Add one for each CMP section:
-REM nornir-build %1 AddStos -File <path> -Block TEM -StosGroup CMP -ControlSection #### -ControlChannel #### -ControlFilter Leveled -ControlDownsample 8 -MappedSection 565 -MappedChannel ## -MappedFilter ShadingCorrected -MappedDownsample 1 -Type Grid
+title TODO: Add .stos transforms to the Slice-to-slice alignment group and their pairs to FinalStosMap
+REM Below is a template.  Add both lines for each CMP section.  The .stos must register the CMP image onto the
+REM TEM section's Leveled image at downsample 16; AddStos rescales the mapped side from -MappedDownsample.
+REM nornir-build %1 AddStos -File <path> -Block TEM -StosGroup CMP -ControlSection #### -ControlChannel TEM -ControlFilter Leveled -ControlDownsample 16 -MappedSection #### -MappedChannel ## -MappedFilter ShadingCorrected -MappedDownsample 1 -Type Grid
+REM nornir-build %1 AddToStosMap -Name FinalStosMap -ControlSection #### -MappedSection ####
 REM Example from RPC1:
-REM nornir-build %1 AddStos -File D:\Volumes\RPC1_YYAlignment\565-564.stos -Block TEM -StosGroup CMP -ControlSection 564 -ControlChannel TEM -ControlFilter Leveled -ControlDownsample 8 -MappedSection 565 -MappedChannel yy -MappedFilter ShadingCorrected -MappedDownsample 1 -Type Grid
+REM nornir-build %1 AddStos -File D:\Volumes\RPC1_YYAlignment\565-564.stos -Block TEM -StosGroup CMP -ControlSection 564 -ControlChannel TEM -ControlFilter Leveled -ControlDownsample 16 -MappedSection 565 -MappedChannel yy -MappedFilter ShadingCorrected -MappedDownsample 1 -Type Grid
+REM nornir-build %1 AddToStosMap -Name FinalStosMap -ControlSection 564 -MappedSection 565
 
-title Merge CMP transforms into TEM transforms 
-nornir-build %1 CopyStosGroup -Input CMP -Output Grid -Downsample 8
+title Merge CMP transforms into TEM transforms
+nornir-build %1 CopyStosGroup -Input CMP -Output Grid -Downsample 16
 
+REM The rest is TEMAlign's chain from SliceToVolume, so the CMP sections are composed as the TEM sections are.
 title SliceToVolume
-nornir-build %1 SliceToVolume -Downsample 8 -InputGroup Grid -OutputGroup SliceToVolume -min_blend 0.05-travel_limit 512 -reblend_iterations 8 -reblend_tolerance 0.5
+nornir-build %1 SliceToVolume -Downsample 16 -InputGroup Grid -OutputGroup SliceToVolume -NoLinearBlend
 
-title Scale CMP Slice-to-slice alignments
-nornir-build %1 ScaleVolumeTransforms -InputGroup SliceToVolume -InputDownsample 8 -OutputDownsample 1
+title ScaleVolumeTransforms
+nornir-build %1 ScaleVolumeTransforms -InputGroup SliceToVolume -InputDownsample 16 -OutputDownsample 1
+
+title LinearizeVolume
+nornir-build %1 LinearizeVolume -InputGroup SliceToVolume -InputDownsample 1 -OutputGroup SliceToVolumeLinear -min_blend 0.005 -max_blend 0.05 -travel_limit 512 -reblend_iterations 8 -reblend_tolerance 0.5
 
 title CreateVikingXML
-nornir-build %1 CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolume1 -StosMap SliceToVolume
+nornir-build %1 CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolume1 -StosGroup SliceToVolumeLinear1 -StosMap SliceToVolume
