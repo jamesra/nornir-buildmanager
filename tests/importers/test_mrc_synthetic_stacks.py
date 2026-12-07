@@ -33,8 +33,7 @@ def _write_mrc(path: str, frames: np.ndarray, mode: int) -> None:
     struct.pack_into('<I', header, 0xD4, 68)  # little endian stamp
     with open(path, 'wb') as f:
         f.write(header)
-        for i in range(nz):
-            f.write(struct.pack('<hh', 25 * i, 0))
+        f.writelines(struct.pack('<hh', 25 * i, 0) for i in range(nz))
         f.write(np.ascontiguousarray(frames).tobytes())
 
 
