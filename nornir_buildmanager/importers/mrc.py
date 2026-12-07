@@ -71,6 +71,8 @@ def Import(VolumeElement: VolumeNode, ImportPath: str, extension: str | None = N
     # paths, not of images.
     found_paths = [os.path.join(path, f) for (path, foundfiles) in matches for f in (foundfiles or [])]
     selected_paths = shared.SelectOneFilePerSection(found_paths)
+    # Renamed before the prefetcher starts reading, so every MRC in a renamed folder is read from its new path.
+    selected_paths = serialem_utils.GetPathsWithoutSpaces(selected_paths)
     # Copy the next MRCs to local disk while the current one exports (source_staging); pixel reads use the copy.
     with source_staging.SourcePrefetcher(selected_paths, validate=MRCFile.HealthProblem,
                                          already_done=lambda p: _SectionTilesExported(VolumeElement.FullPath, p)) as staging:
@@ -314,8 +316,6 @@ class MRCImport:
         os.makedirs(OutputPath, exist_ok=True)
         logger = logging.getLogger(__name__ + '.' + str(cls.__name__) + "ToMosaic")
         prettyoutput.CurseString('Stage', "SerialEM to Mosaic " + str(mrc_fullpath))
-
-        mrc_fullpath = serialem_utils.GetPathWithoutSpaces(mrc_fullpath)
 
         source_dir = os.path.dirname(mrc_fullpath)
 

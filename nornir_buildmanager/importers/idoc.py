@@ -71,6 +71,15 @@ import nornir_buildmanager.importers.shared as shared
 from nornir_buildmanager.operations import tilegains
 from nornir_buildmanager.progress import report_iterate
 from nornir_buildmanager.volumemanager import *
+from nornir_buildmanager.exceptions import NornirUserException
+
+
+class NoTilesToImportError(NornirUserException):
+    """An idoc names tiles and none of them are readable images on disk, so its section would import no tiles.
+
+    The first import of a renamed capture folder used to read tiles from the old name: 813 of 813 tiles "not on disk",
+    0 tiles imported and exit code 0 (q001062). ``Import`` imports the other sections, then fails.
+    """
 
 
 def find_sections(extension: str,
@@ -208,8 +217,11 @@ def Import(VolumeElement: VolumeNode,
     if total_sections:
         report_iterate(section_track_id, 0, total_sections, section_label, depth=0)
 
+    sections_without_tiles: list[str] = []
     for (section_meta_data, idocFileList) in find_sections(extension, found_section_candidates):
         DataFound = True
+        # Renamed once per folder, before any idoc in it is read, so the whole section imports from the new path.
+        idocFileList = serialem_utils.GetPathsWithoutSpaces(idocFileList)
         for idocFileFullPath in idocFileList:
             if total_sections:
                 report_iterate(
@@ -220,15 +232,20 @@ def Import(VolumeElement: VolumeNode,
                 )
             # ToMosaic yields after each meta-data unit so _SaveNodes can persist
             # VolumeData.xml before long tile/histogram work (same pattern as mrc/dm4).
-            yield from SerialEMIDocImport.ToMosaic(VolumeElement,
-                                                    idocFileFullPath,
-                                                    ContrastCutoffs=ContrastCutoffs,
-                                                    OutputImageExt=None,
-                                                    FlipList=FlipList,
-                                                    CameraBpp=CameraBpp,
-                                                    ContrastMap=ContrastMap,
-                                                    NoCrush=NoCrush,
-                                                    CrushK=CrushK)
+            try:
+                yield from SerialEMIDocImport.ToMosaic(VolumeElement,
+                                                        idocFileFullPath,
+                                                        ContrastCutoffs=ContrastCutoffs,
+                                                        OutputImageExt=None,
+                                                        FlipList=FlipList,
+                                                        CameraBpp=CameraBpp,
+                                                        ContrastMap=ContrastMap,
+                                                        NoCrush=NoCrush,
+                                                        CrushK=CrushK)
+            except NoTilesToImportError as e:
+                # The other sections still import; the run fails at the end (below).
+                prettyoutput.LogErr(str(e))
+                sections_without_tiles.append(idocFileFullPath)
 
         completed_sections += 1
         if total_sections:
@@ -243,6 +260,11 @@ def Import(VolumeElement: VolumeNode,
         raise ValueError("No data found in ImportPath %s" % ImportPath)
 
     nornir_pools.ReleaseStagePools()
+
+    if sections_without_tiles:
+        raise NornirUserException(
+            f"{len(sections_without_tiles)} idocs imported no tiles: none of the tiles they name are readable on disk: "
+            + ', '.join(sections_without_tiles))
 
 
 class SerialEMIDocImport:
@@ -320,6 +342,7 @@ class SerialEMIDocImport:
             Levelling uses ``AutoLevel(cutoffs[0], 1.0 - cutoffs[1])``, so (0.0, 1.0)
             trims nothing.
         :raises ValueError: if the cutoffs are not 0-1 fractions.
+        :raises NoTilesToImportError: none of the tiles the idoc names are readable images on disk.
         """
         section_source_dir = os.path.dirname(idocFileFullPath)
         record_path = _undecodable_record_path(section_source_dir)
@@ -370,7 +393,7 @@ class SerialEMIDocImport:
         if ContrastMap is None:
             ContrastMap = {}
 
-        idocFilePath = serialem_utils.GetPathWithoutSpaces(idocFileFullPath)
+        idocFilePath = idocFileFullPath  # Import renamed a folder whose name has a space before calling ToMosaic
 
         OutputPath = VolumeObj.FullPath
 
@@ -460,16 +483,17 @@ class SerialEMIDocImport:
         histogram_cache_path = os.path.join(
             serialem_utils.get_import_cache_path(section_source_dir), 'Histogram.xml')
 
+        named_tiles = IDocData.NumTiles
         IDocData.RemoveMissingTiles(
             section_source_dir,
             set(undecodable) | set(_load_undecodable_record(_undecodable_record_path(section_source_dir),
                                                             section_source_dir)))
         if len(IDocData.Tiles) == 0:
-            prettyoutput.Log(
-                "After removing missing file names there were no tiles remaining. Do the filename extensions match?" + idocFilePath)
             if saveChannel:
                 yield channelObj
-            return
+            raise NoTilesToImportError(
+                f"None of the {named_tiles} tiles named by {idocFilePath} are readable images in "
+                f"{section_source_dir}, so the section imports no tiles. Do the file name extensions match?")
 
         source_tile_list = [os.path.join(section_source_dir, t.Image) for t in IDocData.tiles]
         cache_inputs = source_tile_list + [idocFileFullPath]

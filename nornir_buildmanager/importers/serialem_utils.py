@@ -3,9 +3,11 @@ import os
 import pickle
 import shutil
 import sys
+from collections.abc import Sequence
 
 import nornir_buildmanager.importers
 import nornir_buildmanager.importers.serialemlog
+from nornir_buildmanager.exceptions import NornirUserException
 from nornir_buildmanager.importers import cache_key
 from nornir_shared import files
 import nornir_shared.prettyoutput as prettyoutput
@@ -41,53 +43,70 @@ def get_import_cache_path(source_path: str) -> str:
     return os.path.join(cache_root, path_no_drive.lstrip(os.sep))
 
 
-def try_remove_spaces_from_dirname(sectionDir):
-    """:return: Renamed directory if there were spaces in the filename, otherwise none"""
-    sectionDirNoSpaces = sectionDir.replace(' ', '_')
-    ParentDir = os.path.dirname(sectionDir)
-    if sectionDirNoSpaces != sectionDir:
-        sectionDirNoSpacesFullPath = os.path.join(ParentDir, sectionDirNoSpaces)
-        try:
-            shutil.move(sectionDir, sectionDirNoSpacesFullPath)
-        except OSError as e:
-            prettyoutput.Log(
-                f"Warning: could not rename '{sectionDir}' to remove spaces "
-                f"(read-only source?): {e}")
-            return None
-        sectionDir = sectionDirNoSpaces
-        return sectionDir
+def remove_spaces_from_dirname(directory: str) -> str:
+    """Rename *directory* so its own name has no spaces; return the path to import from.
 
-    return None
+    Spaces once broke tools and Viking URLs downstream (James, q001062), so a capture folder whose name has a space is
+    renamed with underscores. Only the folder's own name changes: a space in a parent folder is left alone, so the
+    folder never moves into another tree. A name without a space costs no I/O.
 
+    A read-only source, or a rename that fails, is imported from where it is, with one warning.
 
-def _Update_path_on_rename(file_fullpath, new_section_dir):
-    """Return the correct paths if we move the directory a section lives in"""
-
-    idocFilename = os.path.basename(file_fullpath)
-    (ParentDir, sectionDir) = GetDirectories(file_fullpath)
-
-    sectionDir = os.path.join(ParentDir, new_section_dir)
-    file_fullpath = os.path.join(sectionDir, idocFilename)
-
-    return file_fullpath
-
-
-def GetDirectories(idocFileFullPath):
+    :raises NornirUserException: the name without spaces is already taken; neither folder is touched.
     """
-    :return: (ParentDir, SectionDir) The directory holding the section directory and the section directory in a tuple
+    (parent, name) = os.path.split(os.path.normpath(directory))
+    if ' ' not in name:
+        return directory
+    directory = os.path.join(parent, name)
+
+    target = os.path.join(parent, name.replace(' ', '_'))
+    if os.path.exists(target):
+        raise NornirUserException(
+            f"Cannot rename '{directory}' to remove spaces: '{target}' already exists. "
+            f"Rename or remove one of the two folders, then import again.")
+
+    try:
+        os.rename(directory, target)  # never shutil.move: it would copy the raw data, or move into an existing folder
+    except OSError as e:
+        prettyoutput.Log(f"Warning: could not rename '{directory}' to '{target}' to remove spaces "
+                         f"(read-only source?); importing from '{directory}': {e}")
+        return directory
+
+    prettyoutput.Log(f"Renamed '{directory}' to '{target}' to remove spaces")
+    return target
+
+
+def GetPathsWithoutSpaces(file_paths: Sequence[str]) -> list[str]:
+    """Rename each folder holding one of *file_paths* whose name has a space; return the paths to import from.
+
+    Each folder is renamed once (``remove_spaces_from_dirname``), however many files it holds, so the caller uses the
+    returned paths for the whole run, including folders nested in one another. Order follows *file_paths*.
     """
-    sectionDir = os.path.dirname(idocFileFullPath)
-    ParentDir = os.path.dirname(sectionDir)
-    return ParentDir, sectionDir
+    directories = {os.path.normpath(os.path.dirname(p)) for p in file_paths}
+    renamed: dict[str, str] = {}
+    # Deepest first: renaming a folder changes only its own name, so its parent's old path is still valid.
+    for directory in sorted(directories, key=lambda d: d.count(os.sep), reverse=True):
+        renamed[directory] = remove_spaces_from_dirname(directory)
+
+    def resolve(directory: str) -> str:
+        """The current path of *directory*, after its own rename and those of the folders it is in."""
+        current = renamed[directory]
+        ancestors = [d for d in renamed if d != renamed[d] and directory.startswith(d + os.sep)]
+        for ancestor in sorted(ancestors, key=lambda d: d.count(os.sep), reverse=True):
+            current = renamed[ancestor] + current[len(ancestor):]
+        return current
+
+    result = []
+    for path in file_paths:
+        directory = os.path.normpath(os.path.dirname(path))
+        current = resolve(directory)
+        result.append(path if current == directory else os.path.join(current, os.path.basename(path)))
+    return result
 
 
-def GetPathWithoutSpaces(idocFileFullPath):
-    sectionDir = os.path.dirname(idocFileFullPath)
-    fixed_sectionDir = try_remove_spaces_from_dirname(sectionDir)
-    if fixed_sectionDir is None:
-        return idocFileFullPath
-    else:
-        return _Update_path_on_rename(idocFileFullPath, fixed_sectionDir)
+def GetPathWithoutSpaces(file_fullpath: str) -> str:
+    """``GetPathsWithoutSpaces`` for one file: the path to import *file_fullpath* from."""
+    return GetPathsWithoutSpaces([file_fullpath])[0]
 
 
 def TryAddLogs(containerObj, InputPath, logger):
