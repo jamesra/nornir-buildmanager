@@ -4516,6 +4516,32 @@ def slice_to_volume_detached_roots(rt: registrationtree.RegistrationTree,
     return detached
 
 
+def _clean_slice_to_volume_outputs_to_old_root(output_group: StosGroupNode,
+                                               rt: registrationtree.RegistrationTree) -> bool:
+    """Clean slice-to-volume transforms of the map's sections that register to a section other than its root.
+
+    Called after every hop was written. A section of the map has one volume transform, to the root (the center);
+    a transform of it to another section was written for an earlier center and is superseded. After -Center 694 ->
+    695 those stayed in SliceToVolume16, and the groups scaled and linearized from it, as 23 old files (Docs RC,
+    2026-12-07). Sections outside the map are left alone. Clean keeps locked transforms and honours no-delete mode.
+    Returns True when a transform was cleaned.
+    """
+    if len(rt.RootNodes) != 1:
+        return False
+    root = next(iter(rt.RootNodes))
+    cleaned = False
+    for transform in list(iter_stos_group_transforms(output_group)):
+        if transform.MappedSectionNumber not in rt.Nodes or transform.ControlSectionNumber == root:
+            continue
+        reason = (f"SliceToVolume: section {transform.MappedSectionNumber} now registers to {root}, cleaning its "
+                  f"transform to {transform.ControlSectionNumber}: {transform.FullPath}")
+        logging.getLogger(__name__ + '.BuildSliceToVolumeTransforms').info(reason)
+        if transform.Clean(reason) is not False:  # False: locked or no-delete, so kept
+            _remove_stos_output_files(transform.FullPath)
+            cleaned = True
+    return cleaned
+
+
 def detached_roots_message(detached: list[tuple[int, list[int]]], chain_count: int,
                            stos_map_node: StosMapNode) -> str:
     """User-facing summary of StosMap chains that do not reach the center section."""
@@ -4703,6 +4729,9 @@ def BuildSliceToVolumeTransforms(stos_map_node: nornir_buildmanager.volumemanage
                    f"sections keep stale or no volume transforms:\n  {shown}{more}")
         logging.getLogger(__name__ + '.BuildSliceToVolumeTransforms').error(message)
         raise NornirUserException(message)
+
+    if _clean_slice_to_volume_outputs_to_old_root(OutputGroupNode, rt):
+        (yield OutputGroupNode)
 
     # TranslateVolumeToZeroOrigin(OutputGroupNode)
     # Do not use TranslateVolumeToZeroOrigin here because the center of the volume image does not get shifted with the rest of the sections. That is a problem.  We should probably create an identity transform for the root nodes in
