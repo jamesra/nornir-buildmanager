@@ -821,6 +821,22 @@ class BrutePairPrepared:
     job: stos_brute_pairs.StosBrutePairJob | None = None
 
 
+def _brute_pair_name(control_filter: FilterNode, mapped_filter: FilterNode) -> str:
+    """'mapped -> control (MappedFilter -> ControlFilter)' for StosBrute log lines."""
+    mapped_section = mapped_filter.FindParent('Section')
+    control_section = control_filter.FindParent('Section')
+    return (f"{mapped_section.Number if mapped_section is not None else '?'} -> "
+            f"{control_section.Number if control_section is not None else '?'} "
+            f"({mapped_filter.Name} -> {control_filter.Name})")
+
+
+def _skip_brute_pair(logger: logging.Logger, pair_name: str, reason: str) -> None:
+    """Log an ERROR for a StosBrute pair that cannot be registered; returns None for the caller to return."""
+    logger.error("StosBrute skips %s: %s", pair_name, reason)
+    prettyoutput.LogErr(f"StosBrute skips {pair_name}: {reason}")
+    return None
+
+
 def prepare_filter_to_filter_brute_registration(
         stos_group: nornir_buildmanager.volumemanager.StosGroupNode,
         control_filter: nornir_buildmanager.volumemanager.FilterNode,
@@ -838,8 +854,9 @@ def prepare_filter_to_filter_brute_registration(
     """Validate a pair, create its image and transform nodes, and decide what must run.
 
     Main process only: touches the volume tree and may create downsampled images or
-    masks. Copies a Manual override straight to the output (action MANUAL). Returns None
-    when the input images are unavailable, matching FilterToFilterBruteRegistration.
+    masks. Copies a Manual override straight to the output (action MANUAL). Returns None,
+    after logging an ERROR naming the pair and the reason, when an input image is
+    unavailable; the caller counts such pairs as skipped.
 
     With ``staging_suffix`` the compute job writes ``output + staging_suffix`` and
     :func:`finish_filter_to_filter_brute_registration` renames it into place.
@@ -889,6 +906,7 @@ def prepare_filter_to_filter_brute_registration(
                     stosNode = None
 
     # Get or create the input images
+    pair_name = _brute_pair_name(control_filter, mapped_filter)
     try:
         (ControlImageNode, ControlMaskImageNode) = GetOrCreateRegistrationImageNodes(control_filter,
                                                                                      stos_group.Downsample,
@@ -898,10 +916,11 @@ def prepare_filter_to_filter_brute_registration(
     except MissingMaskError:
         raise
     except NornirUserException as e:
-        prettyoutput.LogErr(str(e))
-        return None
+        return _skip_brute_pair(logger, pair_name, str(e))
     if ControlImageNode is None or MappedImageNode is None:
-        return None  # GetOrCreateRegistrationImageNodes logged which image is missing
+        side = 'control' if ControlImageNode is None else 'mapped'
+        return _skip_brute_pair(logger, pair_name, f"the {side} image at downsample {stos_group.Downsample} is "
+                                                   f"missing and could not be made (see the error above)")
 
     if stosNode is None:
         stosNode = stos_group.CreateStosTransformNode(control_filter, mapped_filter, output_type, output_path)
@@ -1330,8 +1349,10 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
     ``executor.max_in_flight`` jobs submitted. Yields the StosGroup
     for saving at most every ``save_interval_seconds``, at the end and before raising.
     A failed pair stops new submissions; submitted pairs still finish and are saved, then
-    :class:`stos_brute_pairs.StosBrutePairError` names every failed pair. Shuts the
-    executor down.
+    :class:`stos_brute_pairs.StosBrutePairError` names every failed pair. A pair whose
+    input image cannot be made is skipped with an ERROR; the skipped pairs are listed at
+    the end, and :class:`NornirUserException` is raised when every pair was skipped.
+    Shuts the executor down.
     """
     OutputStosType = kwargs.get('Type', 'Brute')
     AngleSearchRange = kwargs.get('AngleSearchRange', None)
@@ -1382,6 +1403,8 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
         collections.deque()
     failures: list[tuple[str, BaseException]] = []
     ambiguous: list[str] = []
+    skipped: list[str] = []  # prepare logged why: an input image could not be made
+    prepared_count = 0
     pending = iter(pair_tasks)
     unsaved = False
     last_save = time.monotonic()
@@ -1412,7 +1435,11 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
                         logger=Logger,
                         staging_suffix=_STOS_BRUTE_STAGING_SUFFIX,
                         pixel_spacing_overrides=pixel_spacing_overrides)
-                    if prepared is None or prepared.action == BrutePairAction.CURRENT:
+                    prepared_count += 1
+                    if prepared is None:
+                        skipped.append(OutputFile)
+                        continue
+                    if prepared.action == BrutePairAction.CURRENT:
                         continue
                     unsaved = True
                     if prepared.job is None:
@@ -1481,6 +1508,13 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
 
     executor.shutdown()
 
+    skipped_message = None
+    if skipped:
+        skipped_message = (f"StosBrute {stos_group_node.Name}: {len(skipped)} of {prepared_count} pair(s) skipped "
+                           f"because an input image could not be made (reasons logged above): {', '.join(skipped)}")
+        Logger.error("%s", skipped_message)
+        prettyoutput.LogErr(skipped_message)
+
     if ambiguous:
         prettyoutput.LogErr(f"StosBrute: {len(ambiguous)} ambiguous pose(s) (weight < "
                             f"{stos_brute_pairs.STOS_BRUTE_AMBIGUOUS_WEIGHT}): {', '.join(ambiguous)}")
@@ -1494,6 +1528,9 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
             f"StosBrute failed for {len(failures)} pair(s): {names}. "
             f"{completed_pairs} pair(s) completed and were saved.",
             [name for name, _ in failures]) from failures[0][1]
+
+    if skipped_message is not None and len(skipped) == prepared_count:
+        raise NornirUserException(skipped_message)
 
 
 def GetImage(block_node: BlockNode, SectionNumber: int, Channel: str, Filter: str, Downsample: int) \
