@@ -178,6 +178,14 @@ class TestParseStosProgress(unittest.TestCase):
                 added = vikingxml._parse_stos_for_group(volume, output, "TestMap", "GroupA")
 
         self.assertEqual(added, 1)
+        # The StosGroup element records the StosMap it was written for, after its existing attributes
+        # (Docs RC round 42, 2026-12-07).
+        output_group = output.find("StosGroup")
+        self.assertIsNotNone(output_group)
+        self.assertEqual(output_group.get("StosMap"), "TestMap")
+        attribute_names = list(output_group.attrib)
+        self.assertEqual(attribute_names[0], "Name")
+        self.assertEqual(attribute_names[-1], "StosMap")
         complete.assert_called_once_with("vikingxml:stos:GroupA", 1)
         progress_calls = [
             c for c in report.call_args_list

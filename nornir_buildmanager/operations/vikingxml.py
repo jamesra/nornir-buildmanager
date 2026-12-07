@@ -639,6 +639,8 @@ def _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName: str, S
     zip_relpath = _write_stos_group_zip(block_for_zip, stos_group_for_name, pending)
     if zip_relpath is not None:
         group_attribs['zip'] = zip_relpath
+    # Record which StosMap picked the group's pairs, so readers need not infer it (Docs RC round 42, 2026-12-07).
+    group_attribs['StosMap'] = StosMapName
     output_group = ETree.SubElement(OutputVolumeNode, 'StosGroup', group_attribs)
 
     total_stos = len(pending)
