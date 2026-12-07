@@ -97,6 +97,8 @@ class TestSliceToVolumeProgress(unittest.TestCase):
         stos_group.Downsample = 16
         # Every StosMap pair has an input transform, so the missing-pair pre-check passes.
         stos_group.TransformsForMapping.return_value = [mock.Mock()]
+        # No transform nodes to re-checksum (_record_edited_input_transforms walks SectionMappings).
+        stos_group.SectionMappings = []
         block = mock.Mock()
         stos_group.Parent = block
 
