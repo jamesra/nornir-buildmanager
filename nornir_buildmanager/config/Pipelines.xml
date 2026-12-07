@@ -81,7 +81,7 @@
                       help="Legacy (-NoCrush) imports only: the actual bits-per-pixel of the camera.  Limits the range of image histograms being expanded beyond reason due to errors in input image data or meta-data.  Not allowed when crushing (the default): giving it without -NoCrush is an error."
                       required="False"/>
             <Argument flag="-NoCrush" action="store_true" dest="NoCrush" required="False"
-                      help="Store the legacy contrast-stretched Raw16 tiles instead of noise-crushed codes in the Quantized filter.  Legacy tiles stay in Raw16, so a volume can hold both."/>
+                      help="Store contrast-stretched 8-bit tiles in Raw8 (the IDoc -NoCrush stretch; build with TEMBuildLegacy) instead of noise-crushed codes in the Quantized filter, so a volume can hold both.  A Raw16 filter from an older -NoCrush import is left in place."/>
             <Argument flag="-CrushK" dest="CrushK" type="float" default="2.5" required="False"
                       help="Crush step in noise sigmas (default 2.5).  Larger values give smaller files and coarser intensity steps."/>
             <Argument flag="-CropTo" dest="CropTo" type="int" default="0" required="False"

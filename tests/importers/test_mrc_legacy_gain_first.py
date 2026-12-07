@@ -40,7 +40,7 @@ class TestLegacyExportAppliesTheGain(unittest.TestCase):
         self.assertAlmostEqual(self._export(0.5) / self._export(1.0), 2.0, places=3)
 
     def test_the_gain_never_pushes_a_pixel_past_the_range(self) -> None:
-        self.assertLessEqual(self._export(0.01), 65535)
+        self.assertLessEqual(self._export(0.01), 255)  # Raw8 since q001076
 
 
 @unittest.skipUnless(os.path.isfile(_SECTION), 'SmallMouse MRC not under TESTINPUTPATH')

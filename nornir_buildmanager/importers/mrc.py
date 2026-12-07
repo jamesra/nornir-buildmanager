@@ -30,6 +30,7 @@ from nornir_buildmanager.importers import source_staging
 from nornir_buildmanager.volumemanager import *
 import nornir_imageregistration
 from nornir_imageregistration import noise_crush
+from nornir_imageregistration.core import _core as _image_core
 from nornir_imageregistration.noise_crush import CrushParams
 from nornir_shared.files import OutdatedFile, RemoveOutdatedFile
 import nornir_shared.files as files
@@ -109,8 +110,8 @@ def Import(VolumeElement: VolumeNode, ImportPath: str, extension: str | None = N
 def BuildScriptSummary(filter_names: set[str]) -> list[str]:
     """Lines naming the TEM build script that reads each tile filter the import wrote.
 
-    TEMBuild (TEMBuildQuantized) reads Quantized and TEMBuildLegacy reads Raw8; no TEM script reads Raw16, the filter
-    of a 16-bit -NoCrush import (Docs RC round 37: TEMBuildLegacy skipped every such section).
+    TEMBuild (TEMBuildQuantized) reads Quantized and TEMBuildLegacy reads Raw8. -NoCrush imports write Raw8 since
+    q001076 (they wrote Raw16, which no TEM script reads: Docs RC round 37); any other name gets the "no script" line.
     """
     lines: list[str] = []
     for name in sorted(filter_names):
@@ -313,8 +314,9 @@ class MRCImport:
         """Import one .mrc file as a section.
 
         Tiles deeper than 8 bits are crushed by default (``nornir_imageregistration.noise_crush``)
-        into a ``Quantized`` filter of section-wide noise-step codes. ``NoCrush`` keeps the legacy
-        contrast-stretched ``Raw16`` filter (as before), and the two kinds can share a volume.
+        into a ``Quantized`` filter of section-wide noise-step codes. ``NoCrush`` writes 8-bit contrast-stretched tiles
+        to ``Raw8`` with the IDoc -NoCrush stretch (TEMBuildLegacy builds them), and the two kinds can share a volume.
+        A ``Raw16`` filter from an import before q001076 (2026-12-07) is left as it is; a re-import adds ``Raw8``.
 
         :param CropTo: Crop each frame symmetrically to this many pixels square, for MRC frames with an artefact border.
             The border is worked out from this MRC's frame, so a volume that mixes frame sizes needs one setting.  A
@@ -387,9 +389,8 @@ class MRCImport:
             (yield channelObj)
 
         bpp = CameraBpp
-        FilterName = 'Raw' + str(mrcfile.bytes_per_pixel * 8)
-        if TargetBpp is None:
-            FilterName = 'Raw'
+        # Legacy tiles are stretched to TargetBpp (8) as IDoc -NoCrush does, whatever the stack's depth (q001076).
+        FilterName = f'Raw{TargetBpp}'
 
         # Cache files follow NORNIR_IMPORT_CACHE_PATH, as for IDoc imports, so a read-only source works.
         # A Histogram-N.xml already beside the MRC, from an import made before cache sidecars, is
@@ -505,7 +506,7 @@ class MRCImport:
             (yield filterObj)
         else:
             filterObj.SetContrastValues(filter_contrast.min, filter_contrast.max, filter_contrast.gamma)
-            filterObj.BitsPerPixel = bpp
+            filterObj.BitsPerPixel = TargetBpp
         if added_filter:
             image_conversion_required = True
 
@@ -761,7 +762,7 @@ class MRCImport:
                                flip_ud,
                                crush_params,
                                crop_border,
-                               1.0 if import_gains is None else import_gains.applied(iTile))
+                               None if import_gains is None else import_gains.applied(iTile))
                  for iTile in range(0, mrc_obj.num_tiles)]  # type: ignore[arg-type]
 
         _wait_for_tile_tasks(tasks, 'export')
@@ -805,11 +806,14 @@ class MRCImport:
                     min_max_gamma: shared.MinMaxGamma | None = None,
                     flip_ud: bool = DEFAULT_FLIP_UD,
                     crush_params: CrushParams | None = None,
-                    crop_border: int = 0, gain: float = 1.0) -> bool:
+                    crop_border: int = 0, gain: float | None = None) -> bool:
         """Write one tile; crushed codes when *crush_params* is given, else the legacy contrast stretch.
 
-        A gain-first legacy export divides the tile by ``gain`` before the stretch (the histogram and cutoffs that
-        set the stretch are unchanged); values the division pushes past the range are clipped.
+        The legacy stretch is IDoc -NoCrush's, through the same per-tile conversion (``ConvertImagesInDict``'s
+        ``_ConvertSingleImageToFile``): *min_max_gamma* from the section histogram or ContrastOverrides.txt, written
+        as 8-bit for Raw8 (q001076, 2026-12-07; MRC wrote 16-bit Raw16 with its own stretch before). A gain-first
+        export (*gain* given) divides the tile by ``gain`` first and quantizes every tile with the same fixed scale,
+        as IDoc's ``SourceGains``; values pushed past the range are clipped.
         """
         if isinstance(mrc_obj, str):
             mrc_obj = MRCFile.Load(mrc_obj)
@@ -830,34 +834,12 @@ class MRCImport:
                 im = im.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
             _save_tile(im, output_fullpath)
         else:
-            # This mess is here because we can't really trust the min/max pixel values reported in the MRC file for a lot of our old data
-            # t = mrcfile._repair_out_of_bounds_pixels(iTile, 14)
+            # The flip (the RC1 row convention) is applied by the conversion, as IDoc's Flip is.
             img = crop_tile(mrc_obj.get_tile_as_numpy_memmap(iTile), crop_border)
-            dt = img.dtype
-            if flip_ud:
-                # This was required to make the images match the orientation of the RC1 original dataset.
-                img = np.flipud(img)
-
-            # Quick correct out-of-bounds pixels
-            outliers = img > min_max_gamma.max
-            img_clipped = np.clip(img, min_max_gamma.min, min_max_gamma.max)
-            img = img.astype(np.float32)
-            if gain != 1.0:
-                img /= gain
-            # img[outliers] /= 2.0
-            scale = np.iinfo(dt).max / min_max_gamma.max
-            if min_max_gamma.min > 0:
-                img = (img - min_max_gamma.min) * scale
-            else:
-                img *= scale
-
-            if gain != 1.0:
-                np.clip(img, 0, np.iinfo(dt).max, out=img)
-            img = img.round().astype(dt, copy=False)
-
-            with Image.fromarray(img).convert(mode='I') as im:
-                _save_tile(im, output_fullpath)
-
+            _image_core._ConvertSingleImageToFile(img, output_fullpath, Flip=flip_ud, OutputBpp=8,
+                                                  MinMax=(min_max_gamma.min, min_max_gamma.max),
+                                                  Gamma=min_max_gamma.gamma,
+                                                  Gain=1.0 if gain is None else gain, FixedScale=gain is not None)
             del img
 
         return True
