@@ -54,6 +54,12 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
                        scale_weight_by_feature_score: bool | None = None,
                        exclude_diagonal_overlaps: bool | None = None,
                        Logger=None, **kwargs):
+    # Floats, so the settings file writes 1.0 (as before these options were wired, q001170), not the "1" default
+    # Pipelines.xml keeps for the transform's mangled name.
+    if inter_tile_distance_scale is not None:
+        inter_tile_distance_scale = float(inter_tile_distance_scale)
+    if first_pass_inter_tile_distance_scale is not None:
+        first_pass_inter_tile_distance_scale = float(first_pass_inter_tile_distance_scale)
     settings = nornir_imageregistration.settings.TranslateSettings(
         min_overlap=min_overlap,
         max_relax_iterations=max_relax_iterations,
@@ -63,7 +69,7 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
         min_translate_iterations=min_translate_iterations,
         max_translate_iterations=max_translate_iterations,
         inter_tile_distance_scale=inter_tile_distance_scale,
-        first_pass_inter_tile_distance_scale=None,
+        first_pass_inter_tile_distance_scale=first_pass_inter_tile_distance_scale,
         first_pass_excess_scalar=None,
         min_offset_weight=min_offset_weight,
         max_offset_weight=max_offset_weight,

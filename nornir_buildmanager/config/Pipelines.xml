@@ -894,12 +894,12 @@
                       type="float"
                       help="How much additional area should we pad the overlapping regions with."
                       required="False"/>
-            <Argument flag="-first_pass_inter_tile_distance" default=".75" dest="first_pass_inter_tile_distance"
+            <Argument flag="-first_pass_inter_tile_distance" dest="first_pass_inter_tile_distance"
                       type="float"
-                      help="A value from 0 to 1 that scales the distance between the centers of the two tiles.  A value of 0 considers the full images when registering.  A value of 1.0 only considers the overlapping regions according to the tile transforms.  Reduce this value in the first registration pass to increase the search area."
+                      help="A scale from 0 to 1, not a distance, for the first translate pass: the factor applied to the distance between the centers of two overlapping tiles before their overlap is cut out.  Default: half of -inter_tile_distance.  Recorded in the section's Translate settings file; the translate stage does not use it yet (every pass uses -inter_tile_distance)."
                       required="False"/>
             <Argument flag="-inter_tile_distance" default="1" dest="inter_tile_distance" type="float"
-                      help="A value from 0 to 1 that scales the distance between the centers of the two tiles.  A value of 0 considers the full images when registering.  A value of 1.0 only considers the overlapping regions according to the tile transforms.  Reduce this value in early registration passes to increase the search area."
+                      help="A scale from 0 to 1, not a distance: the factor applied to the distance between the centers of two overlapping tiles before their overlap is cut out for registration.  1 registers only the overlap the input transform reports; smaller values move the tiles' centers closer, so a larger region of each tile is compared (0 compares the whole tiles).  Lower it when the stage positions are unreliable.  Like the other translate options, it is read only when the section's Translate settings file is written; edit that file or delete it to change a section that was already translated."
                       required="False"/>
             <Argument flag="-MinFeatureScore" dest="feature_score_threshold"
                       type="float"
@@ -965,7 +965,8 @@
                             offset_acceptance_threshold="#offset_acceptance_threshold"
                             max_relax_iterations="#max_relax_iterations"
                             max_relax_tension_cutoff="#max_relax_tension_cutoff"
-                            inter_tile_distance="#inter_tile_distance"
+                            inter_tile_distance_scale="#inter_tile_distance"
+                            first_pass_inter_tile_distance_scale="#first_pass_inter_tile_distance"
                             exclude_diagonal_overlaps="#exclude_diagonal_overlaps"
                             scale_weight_by_feature_score="#scale_weight_by_feature_score"
                 >
