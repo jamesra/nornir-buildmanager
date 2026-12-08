@@ -1140,6 +1140,10 @@ class CopySetupTestBase(PlatformTest):
         super(CopySetupTestBase, self).setUp()
 
         self.assertTrue(os.path.exists(self.PlatformFullPath))
+        # Same rule as setup_imagetest: a missing corpus input is a skip, not a failure (D:\nornir-testdata has no
+        # PlatformRaw/DM4/DM4BuildTest_Reproduction, 2026-12-08).
+        if not os.path.isdir(self.ImportedDataPath):
+            self.skipTest(f"needs_data: {self.ImportedDataPath} is not in the test corpus (see TEST_DATA_SETUP.md)")
 
         if os.path.exists(self.TestOutputPath):
             shutil.rmtree(self.TestOutputPath, ignore_errors=True)
