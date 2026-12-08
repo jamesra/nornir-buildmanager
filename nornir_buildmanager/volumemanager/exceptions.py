@@ -12,7 +12,8 @@ class DuplicateElementError(Exception):
         super().__init__(message)
 
     def __str__(self):
-        return f"{self.element.FullPath} had a duplicate element\n{self}"  # type: ignore[union-attr]
+        # super().__str__() is the message; {self} here would call this method again, forever
+        return f"{getattr(self.element, 'FullPath', self.element)} had a duplicate element\n{super().__str__()}"
 
 
 class MissingElementError(Exception):
@@ -24,7 +25,7 @@ class MissingElementError(Exception):
         super().__init__(message)
 
     def __str__(self):
-        return f"Missing element {self.element}\n{self}"
+        return f"Missing element {self.element}\n{super().__str__()}"
 
 
 class MissingAttributeError(Exception):
@@ -39,4 +40,4 @@ class MissingAttributeError(Exception):
         super().__init__(message)
 
     def __str__(self):
-        return f"Missing attribute {self._attribute} on element {self.element}\n{self}"
+        return f"Missing attribute {self._attribute} on element {self.element}\n{super().__str__()}"

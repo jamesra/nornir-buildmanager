@@ -42,6 +42,13 @@ class TestVolumeManagerExceptions(unittest.TestCase):
         self.assertEqual(exc._attribute, attribute)
         self.assertEqual(exc.args, (message,))
 
+    def test_str_includes_the_message(self) -> None:
+        # Each __str__ used to format {self}, which called itself until RecursionError
+        element = XElementWrapper('Level_Link', attrib={'Path': '001'})
+        self.assertIn('is not a child', str(MissingElementError(element, 'is not a child')))
+        self.assertIn('duplicate link', str(DuplicateElementError(element, 'duplicate link')))
+        self.assertIn('absent', str(MissingAttributeError(element, 'Checksum', 'absent')))
+
     @given(message=st.text(min_size=1, max_size=120))
     @settings(max_examples=25, deadline=None)
     def test_duplicate_element_error_message_round_trip_in_args(self, message: str) -> None:
