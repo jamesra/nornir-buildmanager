@@ -93,7 +93,7 @@ def AddMapping(BlockNode: nornir_buildmanager.volumemanager.BlockNode, StosMapNa
     Refuses a section the block does not have, and a mapping that would make a cycle (no section in a cycle can
     reach the center). Docs RC (2026-12-06): both were added silently.
 
-    A damaged control (one in the block's NonStosSectionNumbers) is added with a warning, not refused: TEMAlign's
+    A leaf-section control (one in the block's NonStosSectionNumbers) is added with a warning, not refused: TEMAlign's
     ClearBannedControlMappings removes it on the next run. Docs RC round 41 (2026-12-07).
     """
     StosMap = _require_stos_map(BlockNode, StosMapName)
@@ -112,7 +112,7 @@ def AddMapping(BlockNode: nornir_buildmanager.volumemanager.BlockNode, StosMapNa
 
     if ControlSection in BlockNode.NonStosSectionNumbers:
         logging.getLogger(__name__).warning(
-            f"Control section {ControlSection} is in block {BlockNode.Name}'s NonStosSectionNumbers (a damaged "
+            f"Control section {ControlSection} is in block {BlockNode.Name}'s NonStosSectionNumbers (a leaf "
             f"section that cannot be a control). The mapping {MappedSection} -> {ControlSection} is added to stos "
             f"map {StosMapName}, but the next TEMAlign will remove it.")
 
