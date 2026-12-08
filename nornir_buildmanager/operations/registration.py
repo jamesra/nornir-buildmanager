@@ -379,8 +379,80 @@ def _SaveTranslateReport(report, report_full_path: str, report_path: str, transf
 #         return None
 
 
+#: The pipeline argument (dest) behind each GridTransform setting.  A setting whose argument the command line did not
+#: give is read back from the existing output transform's Type, so a re-run keeps it (q001169).
+_GRID_SETTING_ARGUMENTS = {'Cell': 'CellArea', 'MeshWidth': 'MeshSize', 'MeshHeight': 'MeshSize',
+                           'Threshold': 'DisplacementThreshold', 'it': 'RefineIterations', 'sp': 'Downsample'}
+
+
+def _ParseSettingValue(text: str) -> int | float | str | None:
+    """Convert one value written by ``misc.GenNameFromDict`` back to a number, None or string."""
+    if text == 'None':
+        return None
+    for convert in (int, float):
+        try:
+            return convert(text)
+        except ValueError:
+            pass
+    return text
+
+
+def _SettingsFromType(transform_type: str, keys) -> dict | None:
+    """Read the settings ``misc.GenNameFromDict`` wrote into a transform Type back into a dict.
+
+    ``keys`` are the setting names; the Type holds them sorted, each as its first three letters and the value.
+    Returns None when the Type does not hold exactly those keys (another settings layout).
+    """
+    if transform_type is None or not transform_type.startswith('_'):
+        return None
+    tokens = transform_type[1:].split('_')
+    sorted_keys = sorted(keys)
+    if len(tokens) != len(sorted_keys):
+        return None
+    settings = {}
+    for key, token in zip(sorted_keys, tokens):
+        prefix = key[:3]
+        if not token.startswith(prefix):
+            return None
+        settings[key] = _ParseSettingValue(token[len(prefix):])
+    return settings
+
+
 def GridTransform(Parameters, TransformNode, FilterNode, RegistrationDownsample, Logger, **kwargs):
-    """@ChannelNode"""
+    """@ChannelNode
+
+    One ``<Transform Name=OutputTransform>`` per channel (q001169, James: locked-wins):
+
+    - A locked transform of that name is kept whatever settings were passed; no sibling with another Type is made.
+    - Settings whose arguments the command line did not give (``ExplicitArguments``) are read from an existing
+      transform of that name, so a re-run with defaults refines that one instead of adding a default sibling.
+      ``ExplicitArguments`` None (unknown) uses the passed settings as given.
+    """
+    Parameters = dict(Parameters)
+    OutputTransformName = kwargs.get('OutputTransform', 'Refined_' + TransformNode.Name)
+    TransformParentNode = TransformNode.Parent
+    existing_outputs = list(TransformParentNode.GetChildrenByAttrib('Transform', 'Name', OutputTransformName))
+
+    locked_output = next((t for t in existing_outputs if t.Locked), None)
+    if locked_output is not None:
+        prettyoutput.Log(f"Keeping locked transform {locked_output.FullPath} with its settings {locked_output.Type}; "
+                         f"settings passed to this run are not used")
+        return None
+
+    explicit_arguments = kwargs.get('ExplicitArguments', None)
+    if explicit_arguments is not None and existing_outputs:
+        existing_output = existing_outputs[0]
+        Parameters['sp'] = int(RegistrationDownsample)
+        existing_settings = _SettingsFromType(existing_output.Type, Parameters.keys())
+        if existing_settings is None:
+            Logger.warning("Cannot read the settings of %s from its Type %s; using the settings passed",
+                           existing_output.FullPath, existing_output.Type)
+        else:
+            for key, value in existing_settings.items():
+                if _GRID_SETTING_ARGUMENTS.get(key) not in explicit_arguments:
+                    Parameters[key] = value
+            RegistrationDownsample = Parameters['sp']
+
     Iterations = Parameters.get('it', 10)
     Cell = Parameters.get('Cell', None)
     MeshWidth = Parameters.get('MeshWidth',

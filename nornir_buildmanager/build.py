@@ -368,6 +368,38 @@ def _apply_default_output(args: argparse.Namespace) -> None:
         args.OutputPath = os.path.join(volumepath, folder)
 
 
+def _explicit_argument_dests(parser: argparse.ArgumentParser, argv: list[str]) -> frozenset[str]:
+    """Return the dests of the arguments ``argv`` sets, as opposed to those left at their default.
+
+    Parses ``argv`` again with every default (sub-parsers included) set to ``argparse.SUPPRESS``, which leaves an
+    argument that was not given out of the namespace, so an option given with its default value still counts as
+    given.  Stages that reuse an existing node's settings read this (q001169).
+    """
+    saved: list[tuple[argparse.Action, object]] = []
+    seen: set[int] = set()
+
+    def _replace_defaults(p: argparse.ArgumentParser) -> None:
+        if id(p) in seen:
+            return
+        seen.add(id(p))
+        for action in p._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for sub in action.choices.values():
+                    _replace_defaults(sub)
+                continue
+            saved.append((action, action.default))
+            action.default = argparse.SUPPRESS
+
+    _replace_defaults(parser)
+    try:
+        namespace = parser.parse_args(argv)
+    finally:
+        for action, default in saved:
+            action.default = default
+
+    return frozenset(vars(namespace))
+
+
 def _chain_pipeline_display_name(name: str, index: int, total: int) -> str:
     """Sidebar/meta title for a chain segment (``Name (k/n)`` when chained)."""
     if total > 1:
@@ -785,6 +817,7 @@ def ExecuteChain(buildArgs: list[str]) -> None:
             segment_argv = _ReorderArgs(root_flags + [segment[0], volumepath] + segment[1:])
 
         args = parser.parse_args(segment_argv)
+        args.ExplicitArguments = _explicit_argument_dests(parser, segment_argv)
         _apply_default_output(args)
         parsed_segments.append(args)
 
@@ -907,6 +940,7 @@ def _Execute(buildArgs=None):
     parser = BuildParserRoot()
 
     args = parser.parse_args(buildArgs)
+    args.ExplicitArguments = _explicit_argument_dests(parser, buildArgs)
     _apply_default_output(args)
 
     # Help command does not require volumepath or timing output.

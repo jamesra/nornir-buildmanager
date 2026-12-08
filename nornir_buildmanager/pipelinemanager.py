@@ -589,6 +589,8 @@ class PipelineManager:
         # (args, unused) = parser.parse_known_args(passedArgs)
 
         ArgSet.AddArguments(args)
+        # Set by build.py; None (unknown) when a caller passes its own args, so "#ExplicitArguments" always resolves.
+        ArgSet.Arguments.setdefault('ExplicitArguments', None)
 
         ArgSet.AddParameters(PipelineElement)
 

@@ -1002,7 +1002,8 @@
                             TransformNode="#TranslatedTransformNode"/>
                 <PythonCall Function="registration.GridTransform"
                             OutputTransform="#OutputTransformName" TransformNode="#TranslatedTransformNode"
-                            FilterNode="#FilterNode" RegistrationDownsample="#Downsample">
+                            FilterNode="#FilterNode" RegistrationDownsample="#Downsample"
+                            ExplicitArguments="#ExplicitArguments">
                     <Parameters>
                         <Entry Name="MeshWidth" Value="#MeshSize"/>
                         <Entry Name="MeshHeight" Value="#MeshSize"/>
@@ -1067,7 +1068,8 @@
 
                 <PythonCall Function="registration.GridTransform"
                             OutputTransform="#OutputTransformName" TransformNode="#TransformNode"
-                            FilterNode="#FilterNode" RegistrationDownsample="#Downsample">
+                            FilterNode="#FilterNode" RegistrationDownsample="#Downsample"
+                            ExplicitArguments="#ExplicitArguments">
                     <Parameters>
                         <Entry Name="MeshWidth" Value="8"/>
                         <Entry Name="MeshHeight" Value="8"/>
