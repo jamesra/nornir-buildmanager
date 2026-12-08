@@ -2163,7 +2163,7 @@
     </Pipeline>
 
     <Pipeline Name="SelectBestRegistrationChain"
-              Help="Create a new registration chain by examining the stos overlays produced by AssembleStosOverlays.  If two registrations are possible for a section the overlay with the most overlap is chosen.">
+              Help="Create a new registration chain by examining the stos overlays produced by AssembleStosOverlays.  If two registrations are possible for a section, the one whose overlay scores the highest contrast-normalized masked NCC on the Leveled images is chosen.">
         <Arguments>
             <Argument flag="-StosGroup" default="StosBrute" dest="StosGroup"
                       type="str" help="Stos group to assemble" required="True"/>
@@ -2361,14 +2361,14 @@
                       help="Name of the output stos group"/>
             <Argument flag="-min_blend" type="float" required="False" dest="min_blend"
                       default="0.05"
-                      help="Floor weight toward the rigid fit (0–1). Each control point's weight rises from this floor toward -max_blend the farther the point is from the rigid prediction (see -travel_limit). -min_blend 1 replaces each transform with its rigid fit."/>
+                      help="Floor weight toward the rigid fit (0–1). Each control point's weight rises smoothly from this floor toward 1 the farther the point is from the rigid prediction, and never exceeds -max_blend (see -travel_limit). -min_blend 1 replaces each transform with its rigid fit."/>
             <Argument flag="-linear_factor" type="float" required="False" dest="linear_blend_factor"
                       help="Deprecated alias for -min_blend."/>
             <Argument flag="-max_blend" type="float" required="False" dest="max_blend"
                       help="Cap on each control point's weight toward the rigid fit (0–1). Defaults to 0.9."/>
             <Argument flag="-travel_limit" type="float" required="False" dest="travel_limit"
                       default="512"
-                      help="Distance from the rigid prediction, in full-resolution pixels, at which a control point's weight reaches -max_blend; the weight rises smoothly from -min_blend below it."/>
+                      help="Distance from the rigid prediction, in full-resolution pixels, at which a control point's weight toward the rigid fit would reach 1; it rises smoothly from -min_blend below it and is capped at -max_blend, so with the default cap the weight reaches -max_blend before this distance."/>
             <Argument flag="-reblend_iterations" type="int" required="False" dest="reblend_iterations"
                       default="8"
                       help="Maximum linear-blend passes per transform. Use 1 for a single pass."/>
