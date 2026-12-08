@@ -614,7 +614,9 @@
             <Iterate VariableName="ChannelNode" XPath="Channel">
                 <RequireMatch Attribute="Name" RegEx="#ChannelsRegEx"/>
 
-                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']" Required="Any"/>
+                <!-- Not Required="Any": TEMAlign runs this with -InputFilter Quantized on every volume, and a legacy
+                     volume (Leveled tiles, no Quantized) must pass through with nothing to do. -->
+                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']"/>
                 <PythonCall Function="tile.PrepareAssembledContrastFilter" InputFilter="#FilterNode"
                             OutputFilterName="#OutputFilter"/>
                 <Iterate VariableName="LevelNode" Root="FilterNode" XPath="ImageSet/Level">
