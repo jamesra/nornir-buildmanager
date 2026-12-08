@@ -15,7 +15,6 @@ import tempfile
 import nornir_imageregistration
 import numpy as np
 import pytest
-
 from nornir_buildmanager.volumemanager import (
     BlockNode,
     ChannelNode,
@@ -24,8 +23,8 @@ from nornir_buildmanager.volumemanager import (
     SectionNode,
     TilePyramidNode,
     VolumeManager,
+    tilepyramidnode,
 )
-from nornir_buildmanager.volumemanager import tilepyramidnode
 
 _EXPECTED_TILES = 4
 _TILES_ON_DISK = 2
@@ -49,6 +48,7 @@ def reports(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def _short_level(volume_dir: str, filter_name: str, downsample: int, **filter_attrib: str) -> LevelNode:
     """A level of *filter_name* holding 2 of the pyramid's 4 tiles, never validated."""
     volume = VolumeManager.Load(volume_dir, Create=True)
+    assert volume is not None
     (_, block) = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
     (_, section) = block.UpdateOrAddChildByAttrib(SectionNode.Create(693), 'Number')
     (_, channel) = section.UpdateOrAddChildByAttrib(ChannelNode.Create('TEM'), 'Name')
@@ -70,6 +70,7 @@ def _short_level(volume_dir: str, filter_name: str, downsample: int, **filter_at
 def test_imported_short_level_1_is_reported_and_kept(volume_dir: str, reports: list[str]) -> None:
     level = _short_level(volume_dir, 'Raw8', 1, BitsPerPixel='8')
     pyramid = level.Parent
+    assert pyramid is not None
 
     (cleaned, reason) = level.CleanIfInvalid()
 
@@ -86,6 +87,7 @@ def test_imported_short_level_1_is_reported_and_kept(volume_dir: str, reports: l
 def test_leveled_level_1_that_fails_is_still_cleaned(volume_dir: str, reports: list[str]) -> None:
     level = _short_level(volume_dir, 'Leveled', 1, BitsPerPixel='8', HistogramChecksum='825bce8f')
     pyramid = level.Parent
+    assert pyramid is not None
 
     (cleaned, _) = level.CleanIfInvalid()
 
@@ -98,6 +100,7 @@ def test_leveled_level_1_that_fails_is_still_cleaned(volume_dir: str, reports: l
 def test_coarse_level_of_imported_filter_is_still_cleaned(volume_dir: str, reports: list[str]) -> None:
     level = _short_level(volume_dir, 'Raw8', 4, BitsPerPixel='8')
     pyramid = level.Parent
+    assert pyramid is not None
 
     (cleaned, _) = level.CleanIfInvalid()
 
