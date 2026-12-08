@@ -1364,67 +1364,62 @@ def _DescribeAttributes(element) -> str:
     return ' '.join(f'{name}="{value}"' for name, value in element.attributes.items())
 
 
+def _AttributesByName(element) -> dict[str, str]:
+    """An element's attributes keyed by casefolded name: About.xml writes ``number=``, the export ``Number=``."""
+    if not element.hasAttributes():
+        return {}
+    return {name.casefold(): value for name, value in element.attributes.items()}
+
+
+def _SameSectionNumber(volume_number: str, about_number: str) -> bool:
+    """Section numbers compare as integers ("0" and "0000" are one section), else as text."""
+    try:
+        return int(volume_number) == int(about_number)
+    except ValueError:
+        return volume_number.strip() == about_number.strip()
+
+
 def _MismatchedAttributes(volumeElement, aboutElement) -> list[str]:
-    """Names of the attributes both elements have, with different values (why ElementsEqual is False)."""
+    """Names of the attributes both elements have (names compared case-insensitively), with different values."""
     if not aboutElement.hasAttributes():
         return []
+    volume_attribs = _AttributesByName(volumeElement)
     return [name for name, value in aboutElement.attributes.items()
-            if volumeElement.hasAttribute(name) and volumeElement.getAttribute(name) != value]
+            if name.casefold() in volume_attribs and volume_attribs[name.casefold()] != value]
 
 
-# Compare the attributes of two elements and return true if they match
 def ElementsEqual(volumeElement, aboutElement):
-    """Return true if the elements have the same tag, and the attributes found in both elements have same value"""
+    """Return true if the elements have the same tag, and the attributes found in both have the same value.
 
-    if (aboutElement.nodeName != volumeElement.nodeName):
+    Attribute names compare case-insensitively. Two Sections that both have a number match on it alone: About.xml's
+    name and path are not the export's (RC1 writes name="0", path="0030"; the export Name="0000", Path="TEM\\0030").
+    Matching names case-sensitively found no attribute in common, so every About.xml Section matched every exported
+    Section and RC1's section 0 ChannelInfo reached all of them.
+    """
+    if aboutElement.nodeName != volumeElement.nodeName:
         return False
 
-    for attrib_key in list(aboutElement.attributes.keys()):
-        if not (volumeElement.hasAttribute(attrib_key) and aboutElement.hasAttribute(attrib_key)):
-            continue
-        if not volumeElement.getAttribute(attrib_key) == aboutElement.getAttribute(attrib_key):
-            return False
+    volume_attribs = _AttributesByName(volumeElement)
+    about_attribs = _AttributesByName(aboutElement)
+    if aboutElement.nodeName == 'Section' and 'number' in volume_attribs and 'number' in about_attribs:
+        return _SameSectionNumber(volume_attribs['number'], about_attribs['number'])
 
-    return True
-
-    # Volume is the root element so it is always a match
-    if (aboutElement.nodeName == "Volume"):
-        return True
-
-    # Nodes only match if their attributes match
-    if (aboutElement.nodeName == "Section"):
-        aboutNumber = aboutElement.getAttribute("number")
-        volNumber = volumeElement.getAttribute("number")
-        if (aboutNumber != volNumber):
-            return False
-        else:
-            prettyoutput.Log("Equal:")
-            prettyoutput.Log('v: ' + volumeElement.nodeName + ' ' + str(volNumber))
-            prettyoutput.Log('a: ' + aboutElement.nodeName + ' ' + str(aboutNumber))
-            prettyoutput.Log('')
-
-            return True
-
-    return False
+    return all(volume_attribs[name] == value for name, value in about_attribs.items() if name in volume_attribs)
 
 
 def CopyNewAttributes(volumeElement, aboutElement):
-    """Copy the attributes from the aboutElement to the volumeElement"""
-    #   print 'v: ' + volumeElement.toxml()
-    #   print 'a: ' + aboutElement.toxml()
+    """Copy the attributes the volumeElement lacks (names compared case-insensitively) from the aboutElement.
 
-    #   print 'v: ' + volumeElement.toxml()
-    #   print 'a: ' + aboutElement.toxml()
-
+    Case-insensitive so About.xml's name="0" is not added beside the export's Name="0000".
+    """
     if not aboutElement.hasAttributes():
         return
 
-    attributeMap = aboutElement.attributes
-    for i in range(0, attributeMap.length):
-        attribute = attributeMap.item(i)
-
-        if not volumeElement.hasAttribute(attribute.name):
-            volumeElement.setAttribute(attribute.name, attribute.value)
+    volume_names = set(_AttributesByName(volumeElement))
+    for name, value in aboutElement.attributes.items():
+        if name.casefold() not in volume_names:
+            volumeElement.setAttribute(name, value)
+            volume_names.add(name.casefold())
 
 
 def UpdateVolumePath(volumeElement, aboutElement, relPath):

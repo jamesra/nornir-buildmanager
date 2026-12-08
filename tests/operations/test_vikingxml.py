@@ -840,6 +840,42 @@ def test_about_xml_section_channel_info_merges_into_the_sections_container() -> 
     assert len([c for c in volume.childNodes if c.nodeName == 'Scale']) == 1
 
 
+def test_a_lowercase_about_xml_section_merges_only_into_the_section_with_its_number() -> None:
+    """RC1's About.xml writes name/number/path in lower case with its own values (name="0", path="0030"); the
+    export writes Number/Name/Path ("0", "0000", "TEM\\0030"). Matched case-sensitively they shared no attribute, so
+    each About.xml Section matched every exported Section and section 0's stains reached all of them."""
+    from xml.dom import minidom
+
+    volume = minidom.parseString(
+        '<Volume Name="RC1"><Sections>'
+        '<Section Number="0" Path="TEM\\0000" Name="0000"/><Section Number="1" Path="TEM\\0001" Name="0001"/>'
+        '<Section Number="30" Path="TEM\\0030" Name="0030"/><Section Number="31" Path="TEM\\0031" Name="0031"/>'
+        '</Sections></Volume>').documentElement
+    about = minidom.parseString(
+        '<Volume Name="RC1">'
+        '<Section name="0" number="0"><ChannelInfo>'
+        '<Channel Section="0000" Channel="Glutamate" Color="0x0000FF"/>'
+        '<Channel Section="0000" Channel="GABA" Color="0xFF0000"/></ChannelInfo></Section>'
+        '<Section name="1" number ="1"><ChannelInfo>'
+        '<Channel Section="Selected" Channel="Selected" Color="0xFFFFFF"/>'
+        '<Channel Section="0000" Channel="GABA" Color="0xFF0000"/></ChannelInfo></Section>'
+        '<Section number="0030" path="0030"><ChannelInfo>'
+        '<Channel Section="Selected" Channel="TEM" Color="0xFFFFFF"/></ChannelInfo></Section>'
+        '</Volume>').documentElement
+
+    vikingxml.MergeElements(volume, about)
+
+    sections = {s.getAttribute('Number'): s for s in volume.getElementsByTagName('Section')}
+    channels = {number: [c.getAttribute('Channel') for c in section.getElementsByTagName('Channel')]
+                for number, section in sections.items()}
+    assert channels == {'0': ['Glutamate', 'GABA'], '1': ['Selected', 'GABA'], '30': ['TEM'], '31': []}
+    for section in sections.values():
+        assert len(section.getElementsByTagName('ChannelInfo')) <= 1
+        assert not section.hasAttribute('name') and not section.hasAttribute('number')
+        assert not section.hasAttribute('path')
+    assert sections['0'].getAttribute('Name') == '0000' and sections['30'].getAttribute('Path') == 'TEM\\0030'
+
+
 def _volume_with_section_scales(scales: dict[int, float], center: int = 5,
                                 cmp_scale: float | None = None) -> VolumeNode:
     """A volume whose sections have the given TEM Scales, a StosMap centred on *center* and a StosGroup whose
