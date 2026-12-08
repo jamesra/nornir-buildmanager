@@ -2375,7 +2375,7 @@
             <Argument flag="-linear_factor" type="float" required="False" dest="linear_blend_factor"
                       help="Deprecated alias for -min_blend."/>
             <Argument flag="-max_blend" type="float" required="False" dest="max_blend"
-                      help="Cap on each control point's weight toward the rigid fit (0–1). Defaults to 0.9."/>
+                      help="Cap on each control point's weight toward the rigid fit (0–1). When omitted: equal to -min_blend if -min_blend is given without -travel_limit, otherwise 0.9."/>
             <Argument flag="-travel_limit" type="float" required="False" dest="travel_limit"
                       default="512"
                       help="Distance from the rigid prediction, in full-resolution pixels, at which a control point's weight toward the rigid fit would reach 1; it rises smoothly from -min_blend below it and is capped at -max_blend, so with the default cap the weight reaches -max_blend before this distance."/>
@@ -2437,7 +2437,7 @@
             <Argument flag="-linear_factor" type="float" required="False" dest="linear_blend_factor"
                       help="Deprecated alias for -min_blend."/>
             <Argument flag="-max_blend" type="float" required="False" dest="max_blend"
-                      help="Cap per-point rigid blend weight during composition."/>
+                      help="Cap on each control point's weight toward the rigid fit (0–1). When omitted: equal to -min_blend if -min_blend is given without -travel_limit, otherwise 0.9."/>
             <Argument flag="-travel_limit" type="float" required="False" dest="travel_limit"
                       default="512"
                       help="Full-resolution distance scale for smooth per-point blend toward the rigid transform prediction during chain composition."/>
