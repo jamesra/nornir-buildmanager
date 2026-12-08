@@ -13,7 +13,6 @@ from concurrent.futures import as_completed
 from pathlib import Path
 
 from nornir_buildmanager.operations.segmentationtraining.workdir import RLE_FOLDER, rle_dir
-import nornir_pools
 
 # On-disk folder names under an AnnotationCrops output tree. Sam2SegmentationTrainer reads this layout,
 # so the values must not change.
@@ -137,6 +136,10 @@ class CropProductIndex:
 
     def _build(self) -> None:
         """Fill folder maps from one parallel scan."""
+        # Imported here, not at the top: the annotation gallery imports this module for the folder names only, and
+        # its image has no nornir_pools by design (Sam2Trainer test_mask_refresh_import_skips_the_export_pipeline).
+        import nornir_pools
+
         with nornir_pools.InstrumentedThreadPoolExecutor('training-index', max_workers=len(PRODUCT_FOLDERS)) as pool:
             futures = {
                 pool.submit(_scan_folder, self._folder_path(folder)): folder
