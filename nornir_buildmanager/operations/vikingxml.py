@@ -25,6 +25,8 @@ from nornir_shared.files import RecurseSubdirectoriesGenerator
 import nornir_shared.prettyoutput as prettyoutput
 import xml.dom.minidom
 import xml.etree.ElementTree as ETree
+from collections.abc import Callable
+from typing import Any
 
 ECLIPSE = 'ECLIPSE' in os.environ
 
@@ -1103,8 +1105,11 @@ def ParseChannels(SectionNode, OutputSectionNode, mosaic_summaries: dict[str, Mo
 
             ScaleNode = ChannelNode.find('Scale')
 
-            for TransformNode in ChannelNode.findall('Transform'):
-                OutputTransformNode = ParseTransform(TransformNode, OutputSectionNode, mosaic_summaries)
+            transforms = list(ChannelNode.findall('Transform'))
+            use_for_volume = _use_for_volume_transforms(SectionNode, ChannelNode, transforms)
+            for TransformNode in transforms:
+                OutputTransformNode = ParseTransform(TransformNode, OutputSectionNode, mosaic_summaries,
+                                                     UseForVolume=use_for_volume(TransformNode))
                 if not OutputTransformNode is None:
                     OutputTransformNode.attrib['Path'] = os.path.join(ChannelNode.Path, OutputTransformNode.attrib['Path'])
 
@@ -1143,7 +1148,58 @@ def ParseChannels(SectionNode, OutputSectionNode, mosaic_summaries: dict[str, Mo
             report_iterate_complete(channels_track_id, total_channels)
 
 
-def ParseTransform(TransformNode, OutputSectionNode, mosaic_summaries: dict[str, MosaicSummary | None] | None = None):
+def _legacy_use_for_volume(TransformNode) -> bool:
+    """The rule before q001168: every transform whose name contains "grid" (any case) is marked for the volume."""
+    return 'grid' in TransformNode.Name.lower()
+
+
+def _use_for_volume_transforms(SectionNode, ChannelNode, transforms: list) -> Callable[[Any], bool]:
+    """Choose the channel's transforms that get ``UseForVolume="true"`` in the VikingXML (James, q001168 "assembled").
+
+    Viking reads ``UseForVolume`` per section: the last transform marked true becomes the section's default
+    (``DefaultPyramidTransform``); with none marked it uses the first transform listed. It keeps the first transform of
+    each name. So exactly the transform the channel's assembled tiles were built from is marked: a transform whose
+    Name and Checksum equal a Tileset's ``InputTransform`` and ``InputTransformChecksum``. That leaves out trial
+    transforms (``GridX...``) and picks the right one of two ``Grid`` nodes.
+
+    When the tilesets cannot decide, the pre-q001168 rule (name contains "grid") is kept, logged, because "none
+    marked" would make Viking fall back to the first transform listed, usually ``Stage``:
+
+    - no Tileset (pyramid-only channel) or no Tileset recording its input transform (tilesets imported or built
+      before AssembleTiles recorded it, e.g. RC1): INFO;
+    - a Tileset whose recorded transform matches no transform node (stale tiles): WARNING.
+
+    Only the Tileset metadata ParseChannels already loads is read; no transform file is checksummed here.
+    """
+    logger = logging.getLogger(__name__)
+    where = f"section {SectionNode.Number} channel {ChannelNode.Name}"
+    records = {(tileset.InputTransform, tileset.InputTransformChecksum)
+               for FilterNode in ChannelNode.Filters for tileset in FilterNode.findall('Tileset')
+               if tileset.InputTransform is not None and tileset.InputTransformChecksum is not None}
+    if not records:
+        if transforms:
+            logger.info(f"CreateVikingXML: {where} has no Tileset recording its input transform; "
+                        "UseForVolume marks the transforms named *grid*")
+        return _legacy_use_for_volume
+
+    def is_assembled(TransformNode) -> bool:
+        return (TransformNode.Name, TransformNode.attrib.get('Checksum')) in records
+
+    assembled = [transform for transform in transforms if is_assembled(transform)]
+    if not assembled:
+        logger.warning(f"CreateVikingXML: {where}: the Tileset was built from "
+                       f"{', '.join(sorted(f'{name} ({checksum})' for name, checksum in records))}, which matches no "
+                       "transform; rebuild it with AssembleTiles. UseForVolume marks the transforms named *grid*")
+        return _legacy_use_for_volume
+    if len({transform.Name for transform in assembled}) > 1:
+        logger.warning(f"CreateVikingXML: {where}: its Tilesets were built from different transforms "
+                       f"({', '.join(transform.Name for transform in assembled)}); Viking uses the last one listed")
+    return is_assembled
+
+
+def ParseTransform(TransformNode, OutputSectionNode, mosaic_summaries: dict[str, MosaicSummary | None] | None = None,
+                   UseForVolume: bool | None = None):
+    """Add a section's ``<Transform>`` to the VikingXML; ``UseForVolume`` None applies the pre-q001168 name rule."""
     if mosaic_summaries is not None and TransformNode.FullPath in mosaic_summaries:
         summary = mosaic_summaries[TransformNode.FullPath]
     else:
@@ -1171,9 +1227,8 @@ def ParseTransform(TransformNode, OutputSectionNode, mosaic_summaries: dict[str,
     else:
         Prefix = ''
 
-    UseForVolume = 'false'
-    if ('grid' in TransformNode.Name.lower()):
-        UseForVolume = 'true'
+    if UseForVolume is None:
+        UseForVolume = _legacy_use_for_volume(TransformNode)
 
     # Viking needs the transform names to be consistent, and if transforms are built with different spacings, for TEM and CMP, Viking can't display
     # So we simplify the transform name
@@ -1183,7 +1238,7 @@ def ParseTransform(TransformNode, OutputSectionNode, mosaic_summaries: dict[str,
                                                              'FilePrefix': Prefix,
                                                              'Path': TransformNode.Path,
                                                              'Name': TransformName,
-                                                             'UseForVolume': UseForVolume})
+                                                             'UseForVolume': 'true' if UseForVolume else 'false'})
 
 
 def ParsePyramidNode(FilterNode, InputPyramidNode, OutputSectionNode):

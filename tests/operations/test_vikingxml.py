@@ -1114,3 +1114,87 @@ def test_cmp_channel_colors_follow_rc1() -> None:
         ('GABA.Leveled', '0xFF0000', '0000'),
         ('Q.Leveled', '0xFFFF00', '0000'),
     ]
+
+
+def _section_with_transforms(transforms: list[tuple[str, str]],
+                             tileset_record: tuple[str, str] | None | bool = False) -> tuple[SectionNode, dict]:
+    """Section 10 whose TEM channel lists *transforms* (Name, Checksum) in order, plus the mosaic summaries
+    ParseChannels needs. *tileset_record* False: no Tileset; None: a Tileset without InputTransform attributes;
+    (Name, Checksum): a Tileset built from that transform."""
+    section = SectionNode.Create(10, '0010', '0010')
+    channel = ChannelNode.Create('TEM')
+    section.append(channel)
+    summaries = {}
+    for index, (name, checksum) in enumerate(transforms):
+        transform = TransformNode.Create(Name=name, Type='Grid', Path=f'{name}_{index}.mosaic',
+                                         attrib={'Checksum': checksum})
+        channel.append(transform)
+        summaries[transform.FullPath] = (1, '0010.001.png')
+    filter_node = FilterNode.Create('Leveled')
+    channel.append(filter_node)
+    if tileset_record is not False:
+        tileset = TilesetNode.Create()
+        tileset.attrib.update({'TileXDim': '256', 'TileYDim': '256', 'FilePrefix': '0010_',
+                               'FilePostfix': '.png', 'CoordFormat': '03d'})
+        if tileset_record is not None:
+            tileset.InputTransform, tileset.InputTransformChecksum = tileset_record
+        filter_node.append(tileset)
+    return section, summaries
+
+
+def _use_for_volume(transforms: list[tuple[str, str]],
+                    tileset_record: tuple[str, str] | None | bool = False) -> list[tuple[str, str, str]]:
+    """(Name, Path, UseForVolume) of each exported <Transform>, in document order."""
+    section, summaries = _section_with_transforms(transforms, tileset_record)
+    output = ETree.Element('Section', {'Number': '10'})
+    vikingxml.ParseChannels(section, output, summaries)
+    return [(t.attrib['Name'], os.path.basename(t.attrib['Path']), t.attrib['UseForVolume'])
+            for t in output.findall('Transform')]
+
+
+def test_only_the_transform_the_tileset_was_built_from_is_used_for_the_volume() -> None:
+    """q001168 "assembled": trial GridX transforms are listed but not marked; neither is Stage."""
+    exported = _use_for_volume([('Stage', 's'), ('Grid', 'g'), ('GridX16', 'x'), ('GridXtrial', 't')],
+                               tileset_record=('Grid', 'g'))
+    assert exported == [('Stage', 'Stage_0.mosaic', 'false'), ('Grid', 'Grid_1.mosaic', 'true'),
+                        ('GridX16', 'GridX16_2.mosaic', 'false'), ('GridXtrial', 'GridXtrial_3.mosaic', 'false')]
+
+
+def test_the_checksum_picks_the_right_one_of_two_grid_transforms() -> None:
+    """Viking keeps the first transform of a name and defaults to the last marked one: only the assembled Grid is
+    marked, whichever position it has."""
+    for record, expected in ((('Grid', 'old'), ['true', 'false']), (('Grid', 'new'), ['false', 'true'])):
+        exported = _use_for_volume([('Grid', 'old'), ('Grid', 'new')], tileset_record=record)
+        assert [flag for _name, _path, flag in exported] == expected
+
+
+def test_a_transform_with_the_assembled_name_but_another_checksum_is_not_marked(
+        caplog: pytest.LogCaptureFixture) -> None:
+    """A stale tileset (its transform was rebuilt since) cannot decide: the pre-q001168 name rule applies, warned."""
+    with caplog.at_level(logging.INFO, logger=vikingxml.__name__):
+        exported = _use_for_volume([('Stage', 's'), ('Grid', 'new'), ('GridX16', 'x')],
+                                   tileset_record=('Grid', 'old'))
+    assert [flag for _name, _path, flag in exported] == ['false', 'true', 'true']
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and 'section 10 channel TEM' in warnings[0] and 'Grid (old)' in warnings[0]
+
+
+@pytest.mark.parametrize('tileset_record', [False, None], ids=['no-tileset', 'tileset-without-record'])
+def test_without_a_tileset_record_the_name_rule_is_kept(tileset_record, caplog: pytest.LogCaptureFixture) -> None:
+    """Marking none would make Viking default to the first transform listed (Stage); RC1's imported tilesets record
+    no input transform, so their export is unchanged."""
+    with caplog.at_level(logging.INFO, logger=vikingxml.__name__):
+        exported = _use_for_volume([('Stage', 's'), ('Grid', 'g')], tileset_record=tileset_record)
+    assert [flag for _name, _path, flag in exported] == ['false', 'true']
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any('has no Tileset recording its input transform' in r.getMessage() for r in caplog.records)
+
+
+def test_use_for_volume_changes_nothing_else_in_the_transform_element() -> None:
+    section, summaries = _section_with_transforms([('Grid', 'g'), ('GridX16', 'x')], ('Grid', 'g'))
+    output = ETree.Element('Section', {'Number': '10'})
+    vikingxml.ParseChannels(section, output, summaries)
+    grid, trial = output.findall('Transform')
+    assert grid.attrib == {'FilePostfix': 'png', 'FilePrefix': '0010', 'Path': os.path.join('TEM', 'Grid_0.mosaic'),
+                           'Name': 'Grid', 'UseForVolume': 'true'}
+    assert trial.attrib['UseForVolume'] == 'false'
