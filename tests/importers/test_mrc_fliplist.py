@@ -55,6 +55,11 @@ def _md5(path: str) -> str:
         return hashlib.md5(f.read()).hexdigest()
 
 
+def _read(path: str) -> str:
+    with open(path, encoding='utf-8') as f:
+        return f.read()
+
+
 class TestFlipListInvertsY(unittest.TestCase):
 
     def _import(self, flip_list: list[int] | None, no_crush: bool = False) -> str:
@@ -111,6 +116,40 @@ class TestFlipListInvertsY(unittest.TestCase):
         unlisted = self._import(None)
         other = self._import([_SECTION + 1])
         self.assertEqual(_md5(os.path.join(unlisted, 'Stage.mosaic')), _md5(os.path.join(other, 'Stage.mosaic')))
+
+    def _reimport(self, channel_dir: str, flip_list: list[int] | None) -> None:
+        """Import the same, untouched stack again into the volume that holds *channel_dir*."""
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(channel_dir))))
+        path = os.path.join(root, 'in', f'{_SECTION:04d}', f'{_SECTION}.mrc')
+        with mock.patch.dict(os.environ, {'NORNIR_IMPORT_CACHE_PATH': os.path.join(root, 'cache')}):
+            volume = VolumeManager.Load(os.path.join(root, 'vol'))
+            for node in mrc.MRCImport.ToMosaic(cast(Any, volume), path, (0.0001, 0.9999), FlipList=flip_list):
+                node.Save()
+
+    def test_listing_after_import_rewrites_stage(self) -> None:
+        """Docs RC round 43: listing a section after its import re-solves the gains for the mirrored layout, so
+        Stage.mosaic must follow, without the .mrc being touched; un-listing it again goes back."""
+        expected = self._offsets(self._import([_SECTION]))
+        channel = self._import(None)
+        unlisted = self._offsets(channel)
+        metadata = os.path.join(channel, 'VolumeData.xml')
+        self.assertNotIn(mrc.STAGE_INVERT_Y_ATTRIB, _read(metadata))  # unlisted sections gain no attribute
+        self._reimport(channel, [_SECTION])
+        self.assertEqual(expected, self._offsets(channel))
+        self.assertIn(f'{mrc.STAGE_INVERT_Y_ATTRIB}="0"', _read(metadata))
+        self._reimport(channel, None)
+        self.assertEqual(unlisted, self._offsets(channel))
+        self.assertNotIn(mrc.STAGE_INVERT_Y_ATTRIB, _read(metadata))
+
+    def test_unlisted_reimport_keeps_stage(self) -> None:
+        """A section whose FlipList state did not change keeps Stage.mosaic's bytes and mtime."""
+        for flip_list in (None, [_SECTION]):
+            with self.subTest(flip_list=flip_list):
+                channel = self._import(flip_list)
+                stage = os.path.join(channel, 'Stage.mosaic')
+                before = (_md5(stage), os.stat(stage).st_mtime_ns)
+                self._reimport(channel, flip_list)
+                self.assertEqual(before, (_md5(stage), os.stat(stage).st_mtime_ns))
 
     def test_flags(self) -> None:
         self.assertTrue(invert_y_for_section(_SECTION, None))

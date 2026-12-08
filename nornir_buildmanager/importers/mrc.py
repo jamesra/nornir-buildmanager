@@ -257,6 +257,48 @@ def _clean_if_crop_border_changed(channel: ChannelNode, filter_name: str, crop_b
     return True, None
 
 
+# Attribute on the Stage transform node recording that its mosaic was written with stage Y not inverted (a FlipList.txt
+# section). Absent means inverted, as every MRC import before q001074 wrote it, so unlisted sections gain no attribute.
+STAGE_INVERT_Y_ATTRIB = 'InvertY'
+
+
+def _stage_invert_y(stage: XElementWrapper) -> bool:
+    """Whether the Stage transform's mosaic inverts stage Y, from its node (no I/O)."""
+    return bool(int(stage.attrib.get(STAGE_INVERT_Y_ATTRIB, 1)))
+
+
+def _set_stage_invert_y(stage: XElementWrapper, invert_y: bool) -> None:
+    """Record on the Stage transform node the Y inversion its mosaic was written with."""
+    if invert_y:
+        stage.attrib.pop(STAGE_INVERT_Y_ATTRIB, None)
+    else:
+        stage.attrib[STAGE_INVERT_Y_ATTRIB] = '0'
+
+
+def _clean_stage_if_invert_y_changed(channel: ChannelNode, invert_y: bool, section_number: int
+                                     ) -> tuple[bool, tuple[bytes, dict[str, str]] | None]:
+    """Clean the Stage transform when its mosaic was written with another Y inversion than FlipList.txt now asks for.
+
+    Docs RC round 43: listing a section after its import re-solved the gains for the mirrored layout (their cache key
+    includes *invert_y*) but kept Stage.mosaic until the .mrc was touched, so gains and placement disagreed. Decided
+    from the node's attribute alone; the mosaic is read only when it will be rewritten. Cleaning through the node
+    invalidates what was built on Stage the normal way, as a crop change does; a locked Stage is kept (Clean warns).
+
+    :return: (True if Stage was cleaned, the cleaned mosaic for ``shared.KeepPreviousStageMosaic``, so a listed
+        section imported between q001074 and this check, whose node lacks the attribute, keeps its bytes)
+    """
+    stage = channel.GetChildByAttrib('Transform', 'Name', 'Stage')
+    if stage is None or _stage_invert_y(stage) == invert_y:
+        return False, None
+    reason = (f"Section {section_number}: rewriting Stage.mosaic because FlipList.txt now "
+              f"{'does not list' if invert_y else 'lists'} the section (stage Y {'' if invert_y else 'not '}inverted)")
+    prettyoutput.Log(reason)
+    previous = shared.ReadStageMosaic(stage.FullPath)
+    if stage.Clean(reason) is False:
+        return False, None
+    return True, previous
+
+
 def _mark_export_complete(level_dir: str, num_tiles: int, mrc_fullpath: str, crop_border: int = 0) -> None:
     """Record that every tile in *level_dir* was exported (or validated) from *mrc_fullpath*, cropped by
     *crop_border*."""
@@ -610,10 +652,15 @@ class MRCImport:
         # An .mrc newer than Stage.mosaic (changed, touched, or copied without times) rewrites Stage below. The old
         # file is read first, only then, so a rewrite that places the same tiles keeps its bytes and recorded
         # checksum (as IDoc imports do); a new placement resets the checksum (Docs RC round 39, 2026-12-07).
+        # A FlipList.txt change rewrites Stage the same way, from the Y inversion recorded on its node.
         previous_stage = None
         if OutdatedFile(mrc_fullpath, StageTransformFullPath):
             previous_stage = shared.ReadStageMosaic(StageTransformFullPath)
             RemoveOutdatedFile(mrc_fullpath, StageTransformFullPath)
+        else:
+            (flip_cleaned, previous_stage) = _clean_stage_if_invert_y_changed(channelObj, invert_y, SectionNumber)
+            if flip_cleaned:
+                (yield channelObj)
 
         (added_transform, transformObj) = channelObj.UpdateOrAddChildByAttrib(
             TransformNode.Create(Name=StageTransformName,
@@ -641,6 +688,7 @@ class MRCImport:
             mosaicObj.SaveToMosaicFile(transformObj.FullPath)
             if not shared.KeepPreviousStageMosaic(transformObj.FullPath, previous_stage, transformObj):
                 transformObj.ResetChecksum()
+            _set_stage_invert_y(transformObj, invert_y)
             (yield channelObj)
 
         num_tiles = int(mrcfile.num_tiles)  # type: ignore[arg-type]
