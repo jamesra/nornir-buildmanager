@@ -42,6 +42,9 @@
         <Iterate VariableName="section_node" XPath="Block/Section">
             <RequireSetMembership Attribute="Number" List="#Sections"/>
             <Iterate VariableName="ChannelNode" XPath="Channel">
+                <!-- Registered_* channels are built by TEMAlign/CMPAlign and have no Stage transform; skipping them
+                     keeps an import re-run on an aligned volume from warning once per section (Docs RC). -->
+                <RequireMatch Attribute="Name" RegEx="(?!Registered_)"/>
                 <Select VariableName="TransformNode" XPath="Transform[@Name='Stage']"/>
                 <Iterate VariableName="FilterNode" XPath="Filter">
                     <PythonCall Function="tilegains.TileGains" Downsample="1" CrushedOnly="True" SkipIfCurrent="True"/>
@@ -97,6 +100,9 @@
              stamped from another transform. -->
         <Iterate VariableName="section_node" XPath="Block/Section">
             <Iterate VariableName="ChannelNode" XPath="Channel">
+                <!-- Registered_* channels are built by TEMAlign/CMPAlign and have no Stage transform; skipping them
+                     keeps an import re-run on an aligned volume from warning once per section (Docs RC). -->
+                <RequireMatch Attribute="Name" RegEx="(?!Registered_)"/>
                 <Select VariableName="TransformNode" XPath="Transform[@Name='Stage']"/>
                 <Iterate VariableName="FilterNode" XPath="Filter">
                     <PythonCall Function="tilegains.TileGains" Downsample="1" CrushedOnly="True" SkipIfCurrent="True"

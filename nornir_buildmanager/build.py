@@ -725,6 +725,12 @@ def _resolve_chain_step(selector: str, names: list[str], option: str) -> int:
     return occurrences[0]
 
 
+def _chain_range_error(parser: argparse.ArgumentParser, message: str) -> None:
+    """Exit 2 with one error line: ``parser.error`` would print the usage of every pipeline first (Docs RC)."""
+    sys.stderr.write(f"{parser.prog}: error: {message} (see {parser.prog} -h)\n")
+    sys.exit(2)
+
+
 def _resolve_chain_range(names: list[str], start_at: str | None, stop_after: str | None) -> tuple[int, int]:
     """Return the inclusive 0-based ``(first, last)`` steps to run from ``-start-at`` / ``-stop-after``.
 
@@ -825,7 +831,7 @@ def ExecuteChain(buildArgs: list[str]) -> None:
     try:
         first_step, last_step = _resolve_chain_range(names, first_args.start_at, first_args.stop_after)
     except ValueError as e:
-        parser.error(str(e))
+        _chain_range_error(parser, str(e))
 
     if first_args.lowpriority:
         lowpriority()
@@ -956,7 +962,7 @@ def _Execute(buildArgs=None):
     try:
         _resolve_chain_range([_pipeline_name_from_args(args) or ''], args.start_at, args.stop_after)
     except ValueError as e:
-        parser.error(str(e))
+        _chain_range_error(parser, str(e))
 
     if args.lowpriority:
         lowpriority()
