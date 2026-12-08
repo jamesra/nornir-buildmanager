@@ -94,7 +94,8 @@ def sa1b_annotation(
         "category_name": record.category_name(),
         "structure_label": record.structure_label,
         "type_name": record.type_name,
-        "last_modified": record.last_modified.isoformat(),
+        # The mask's time, not the tag's: -Update compares it to decide what to remask.
+        "last_modified": record.mask_modified.isoformat(),
     }
     if window_index is not None:
         item["windowIndex"] = window_index

@@ -338,7 +338,7 @@ def _changed_survivor_ids(
         if record.id not in survivor_ids:
             continue
         prior = stored.get(record.id)
-        if prior is None or prior != record.last_modified:
+        if prior is None or prior != record.mask_modified:
             changed.append(record.id)
     return changed
 

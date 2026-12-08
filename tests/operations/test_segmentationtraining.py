@@ -1741,6 +1741,85 @@ def test_update_remasks_only_a_changed_survivor(tmp_path: Path) -> None:
     assert by_id[9]["last_modified"].startswith("2020-01-01")
 
 
+def test_update_tag_only_edit_rewrites_manifest_row_without_remask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Questionable tag added or removed (LastModified bumped) changes only ``questionableIds``."""
+    from nornir_buildmanager.operations.segmentationtraining import (
+        update as update_module,
+    )
+    from nornir_buildmanager.operations.segmentationtraining.freshness import (
+        load_section_watermark,
+    )
+    from nornir_buildmanager.operations.segmentationtraining.shapes import (
+        write_location_shapes,
+    )
+
+    out = tmp_path / "export"
+    base = _export_base(tmp_path, out)
+    odata = "http://example/odata"
+    plain = [_entity(8, 2, _box_wkt(1, 1, 4, 4)), _entity(9, 2, _box_wkt(1, 1, 4, 4))]
+
+    def run_update(entities: list[dict]) -> list[LocationRecord]:
+        ingest_to_section_files(output_path=out, odata=odata, geometries=None, http_get=_getter(entities))  # type: ignore[arg-type]
+        records = load_section_records(out, 2)
+        update_section_crops(
+            output_path=out, z=2, run=base, records=records, previous=load_section_watermark(out, 2)
+        )
+        write_location_shapes(out, http_get=_getter([]), refresh=True)  # type: ignore[arg-type]
+        return records
+
+    ingest_to_section_files(output_path=out, odata=odata, geometries=None, http_get=_getter(plain))  # type: ignore[arg-type]
+    export_section_crops(output_path=out, z=2, run=base, records=load_section_records(out, 2), force=False)  # type: ignore[arg-type]
+    write_location_shapes(out, http_get=_getter([]))  # type: ignore[arg-type]
+    rows = [json.loads(line) for line in (out / "manifest.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows and all("questionableIds" not in row for row in rows)
+
+    def products() -> dict[str, tuple[int, bytes]]:
+        return {
+            f"{path.parent.name}/{path.name}": (path.stat().st_mtime_ns, path.read_bytes())
+            for folder in ("images", "masks")
+            for path in (out / folder).iterdir()
+        }
+
+    before = products()
+    redraws: list[object] = []
+    real_run_mask_jobs = update_module.run_mask_jobs
+
+    def counting_run_mask_jobs(jobs, **kwargs):  # type: ignore[no-untyped-def]
+        redraws.extend(jobs)
+        return real_run_mask_jobs(jobs, **kwargs)
+
+    monkeypatch.setattr(update_module, "run_mask_jobs", counting_run_mask_jobs)
+
+    tag = '<Structure><Attrib Name="Questionable" Value="Outline" By="jdoe" /></Structure>'
+    tagged = [dict(plain[0], LastModified="2022-01-01T00:00:00Z", Tags=tag), plain[1]]
+    records = run_update(tagged)
+    by_id = {record.id: record for record in records}
+    assert by_id[8].questionable is True and by_id[8].last_modified.year == 2022
+    assert by_id[8].mask_modified.year == 2020
+    rows = [json.loads(line) for line in (out / "manifest.jsonl").read_text(encoding="utf-8").splitlines()]
+    holding = [row for row in rows if 8 in row["locationIds"]]
+    assert holding and all(row["questionableIds"] == [8] for row in holding)
+    assert all("questionableIds" not in row for row in rows if 8 not in row["locationIds"])
+    assert redraws == [] and products() == before
+
+    untagged = [dict(plain[0], LastModified="2023-01-01T00:00:00Z", Tags=None), plain[1]]
+    run_update(untagged)
+    rows = [json.loads(line) for line in (out / "manifest.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert all("questionableIds" not in row for row in rows)
+    assert redraws == [] and products() == before
+
+    # An outline edit after the tag edits is still remasked.
+    moved = [dict(plain[0], LastModified="2024-01-01T00:00:00Z", MosaicShape={"Geometry": {"WellKnownText": _box_wkt(1, 1, 6, 6)}}), plain[1]]
+    run_update(moved)
+    assert redraws
+    crop_json = next((out / "images").glob("*.json"))
+    annotations = {item["id"]: item for item in json.loads(crop_json.read_text(encoding="utf-8"))["annotations"]}
+    assert annotations[8]["last_modified"].startswith("2024-01-01")
+    assert annotations[9]["last_modified"].startswith("2020-01-01")
+
+
 def test_update_adds_mask_on_existing_crop_without_restitch(tmp_path: Path) -> None:
     from nornir_buildmanager.operations.segmentationtraining.freshness import load_section_watermark
 

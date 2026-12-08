@@ -10,6 +10,7 @@ from nornir_buildmanager.operations.segmentationtraining.records import (
     LocationRecord,
     LocationType,
     parse_datetime,
+    tags_mark_questionable,
 )
 
 Ring = tuple[tuple[float, float], ...]
@@ -219,6 +220,7 @@ def _record_from_entity(
         type_code=type_code,
         radius=radius,
         username=_optional_text(entity.get("Username")),
+        questionable=tags_mark_questionable(entity["Tags"]) if "Tags" in entity else None,
     )
 
 

@@ -7,6 +7,7 @@ import logging
 import os
 import re
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -555,6 +556,10 @@ def iter_odata_locations(
     )
     reporter.start()
     seen = 0
+    # The previous spill of the section being read, to carry mask_last_modified over edits
+    # that change only tags. Pages arrive ordered by Z, so one section is held at a time.
+    prior_z: int | None = None
+    prior: dict[int, LocationRecord] = {}
     try:
         for chunk in _chunk_z_for_odata_filter(dirty, filter_text):
             pass_b_filter = _combined_z_filter(filter_text, chunk)
@@ -562,7 +567,7 @@ def iter_odata_locations(
                 _odata_locations_url(
                     base_url,
                     filter_text=pass_b_filter,
-                    select="ID,ParentID,TypeCode,Z,OffEdge,MosaicShape,LastModified,Radius",
+                    select="ID,ParentID,TypeCode,Z,OffEdge,MosaicShape,LastModified,Radius,Tags",
                     expand="Parent($select=ID,TypeID,Label;$expand=Type($select=ID,Name,ParentID))",
                 ),
                 getter,
@@ -576,6 +581,14 @@ def iter_odata_locations(
                     continue
                 if section_set is not None and record.z not in section_set:
                     continue
+                if record.questionable is None:
+                    # Tags was selected; a server that omits a null property means no tags.
+                    record = replace(record, questionable=False)
+                if not force and output_path is not None:
+                    if record.z != prior_z:
+                        prior_z = record.z
+                        prior = {old.id: old for old in load_section_records(output_path, record.z)}
+                    record = carry_mask_last_modified(record, prior.get(record.id))
                 yield record
     finally:
         reporter.complete()
@@ -619,6 +632,19 @@ def iter_odata_circles(
             yield record
 
 
+def carry_mask_last_modified(record: LocationRecord, old: LocationRecord | None) -> LocationRecord:
+    """*record* with the previous spill's mask time when only its tags (or nothing) changed.
+
+    A Questionable tag edit bumps ``LastModified`` but leaves the outline alone. Keeping the
+    old mask time lets freshness and ``-Update`` skip the crop and its masks, while the record's
+    own ``last_modified`` stays the server's, so pass A does not refetch the section next run.
+    """
+    if old is None or not record.same_mask_inputs(old):
+        return record
+    mask_time = old.mask_modified
+    return replace(record, mask_last_modified=None if mask_time == record.last_modified else mask_time)
+
+
 def _section_needs_geometry(
     output_path: str | os.PathLike[str],
     z: int,
@@ -638,6 +664,9 @@ def _section_needs_geometry(
     if not existing:
         return True
     if any(record.type_code is None for record in existing):
+        return True
+    if any(record.questionable is None for record in existing):
+        # Spilled before Tags were selected: read the section once more for its tags.
         return True
     existing_ids = {record.id for record in existing}
     incoming_ids = {int(entity["ID"]) for entity in incoming}

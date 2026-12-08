@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from enum import IntEnum
 from typing import Any
+from xml.etree import ElementTree
 
+_logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 3
 
@@ -67,6 +71,35 @@ class LocationRecord:
     username: str | None = None
     """Viking ``Locations.Username``: the account that last saved the location. Only the circle
     query requests it, so circle quality can be reviewed per annotator; None elsewhere."""
+    questionable: bool | None = None
+    """True when ``Locations.Tags`` has a ``Questionable`` attribute (:func:`tags_mark_questionable`).
+    None when the tags were never read: a spill written before Tags were selected, or a
+    ``-Geometries`` dump without a ``Tags`` key. Written to the manifest as ``questionableIds``."""
+    mask_last_modified: datetime | None = None
+    """``LastModified`` of the last edit that changed what the mask is drawn from, when a later
+    edit changed only something else (the Questionable tag). None means ``last_modified``.
+    Crop freshness and remasking compare :attr:`mask_modified`, so a tag-only edit rewrites the
+    manifest row but never a crop or a mask."""
+
+    @property
+    def mask_modified(self) -> datetime:
+        """``LastModified`` of the last edit that changed this location's mask inputs."""
+        return self.mask_last_modified or self.last_modified
+
+    def same_mask_inputs(self, other: LocationRecord) -> bool:
+        """True when *other* draws the same mask and annotation: every field but tags, user and times."""
+        return (
+            self.id == other.id
+            and self.z == other.z
+            and self.wkt == other.wkt
+            and self.parent_id == other.parent_id
+            and self.off_edge == other.off_edge
+            and self.type_id == other.type_id
+            and self.type_name == other.type_name
+            and self.structure_label == other.structure_label
+            and self.type_code == other.type_code
+            and self.radius == other.radius
+        )
 
     def to_json(self) -> dict[str, Any]:
         """Serialize for section JSONL. Keep this shape stable for a later SQL ingest."""
@@ -82,6 +115,11 @@ class LocationRecord:
         payload["radius"] = payload.pop("radius")
         if payload.get("username") is None:
             payload.pop("username")
+        if payload.get("questionable") is None:
+            payload.pop("questionable")
+        payload.pop("mask_last_modified")
+        if self.mask_last_modified is not None:
+            payload["maskLastModified"] = self.mask_last_modified.astimezone(UTC).isoformat()
         return payload
 
     @classmethod
@@ -100,6 +138,10 @@ class LocationRecord:
             type_code=_optional_int(payload.get("typeCode", payload.get("type_code"))),
             radius=_optional_float(payload.get("radius")),
             username=_optional_str(payload.get("username")),
+            questionable=None if payload.get("questionable") is None else bool(payload["questionable"]),
+            mask_last_modified=(
+                parse_datetime(payload["maskLastModified"]) if payload.get("maskLastModified") else None
+            ),
         )
 
     def category_name(self) -> str:
@@ -109,6 +151,42 @@ class LocationRecord:
         if self.type_name:
             return self.type_name
         return "unlabeled"
+
+
+QUESTIONABLE_ATTRIB = "Questionable"
+
+_QUESTIONABLE_TEXT = re.compile(r"<\s*Attrib\b[^>]*\bName\s*=\s*[\"']\s*Questionable\s*[\"']", re.IGNORECASE)
+
+
+def tags_mark_questionable(tags: Any) -> bool:
+    """True when a Viking ``Locations.Tags`` XML string has an ``<Attrib Name="Questionable">``.
+
+    The value does not matter: old tags hold a username, new ones ``Link`` or ``Outline``
+    (why it is questionable). None or blank is not questionable. Malformed XML logs a warning
+    and falls back to a text search for the same attribute, so a damaged tag that still names
+    Questionable keeps the location out of training rather than in it.
+    """
+    if tags is None:
+        return False
+    text = str(tags).strip()
+    if not text:
+        return False
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError as error:
+        found = bool(_QUESTIONABLE_TEXT.search(text))
+        _logger.warning(
+            "Location Tags are not valid XML (%s); questionable=%s from a text search: %.200s",
+            error,
+            found,
+            text,
+        )
+        return found
+    return any(
+        (attrib.get("Name") or "").strip().lower() == QUESTIONABLE_ATTRIB.lower()
+        for attrib in root.iter()
+        if attrib.tag == "Attrib"
+    )
 
 
 def _optional_int(value: Any) -> int | None:

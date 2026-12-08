@@ -264,10 +264,11 @@ def id_set(records: Iterable[LocationRecord]) -> set[int]:
 
 
 def max_last_modified(records: Iterable[LocationRecord]) -> datetime:
+    """Newest mask edit among *records* (:attr:`LocationRecord.mask_modified`); tag-only edits do not count."""
     newest = None
     for record in records:
-        if newest is None or record.last_modified > newest:
-            newest = record.last_modified
+        if newest is None or record.mask_modified > newest:
+            newest = record.mask_modified
     if newest is None:
         return datetime.min
     return newest

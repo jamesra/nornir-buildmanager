@@ -18,11 +18,13 @@ Z = 7
 STAMP = "2020-01-01T00:00:00+00:00"
 
 
-def _record(record_id: int, *, stamp: str = STAMP, type_code: int | None = 6) -> LocationRecord:
+def _record(
+    record_id: int, *, stamp: str = STAMP, type_code: int | None = 6, questionable: bool | None = False
+) -> LocationRecord:
     return LocationRecord(
         id=record_id, z=Z, wkt="POLYGON((0 0,1 0,1 1,0 1,0 0))", parent_id=10, off_edge=False,
         last_modified=datetime.fromisoformat(stamp), type_id=1, type_name="Cell",
-        structure_label="soma", type_code=type_code,
+        structure_label="soma", type_code=type_code, questionable=questionable,
     )
 
 
@@ -63,6 +65,13 @@ def test_identical_ids_and_timestamps_is_clean(output: Path) -> None:
 def test_existing_record_without_type_code_needs_geometry(output: Path) -> None:
     write_section_jsonl(output, [_record(1), _record(2, type_code=None)])
     assert _needs(output, [_entity(1), _entity(2)]) is True
+
+
+def test_existing_spill_without_tags_needs_geometry_once(output: Path) -> None:
+    write_section_jsonl(output, [_record(1), _record(2, questionable=None)])
+    assert _needs(output, [_entity(1), _entity(2)]) is True
+    write_section_jsonl(output, [_record(1), _record(2, questionable=True)])
+    assert _needs(output, [_entity(1), _entity(2)]) is False
 
 
 def test_extra_incoming_id_needs_geometry(output: Path) -> None:

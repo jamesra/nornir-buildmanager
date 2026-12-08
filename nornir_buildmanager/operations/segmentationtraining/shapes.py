@@ -18,7 +18,10 @@ into tile-sized masks), so this module writes it once per volume:
   centroid, so the trainer can place the outline anywhere. ``linked`` lists ``[location_id, z]``
   of locations Viking links to this one within :data:`LINK_MAX_DZ` sections and the same structure.
 
-* ``structureIds`` and ``linkedIds`` on every ``manifest.jsonl`` row, parallel to ``locationIds``.
+* ``structureIds`` and ``linkedIds`` on every ``manifest.jsonl`` row, parallel to ``locationIds``,
+  and ``questionableIds``: the row's location ids whose Viking Tags carry a ``Questionable``
+  attribute (any value). The key is left out when there are none. The trainer skips those
+  annotations; their crops and masks stay on disk.
 
 Both are rebuilt from the ingest spills in the work folder on every run (including ``-Update``,
 ``-Repair`` and ``-Cleanup``), so an export made before this module existed is brought up to
@@ -323,7 +326,7 @@ def write_location_shapes(
     refresh: bool = False,
     http_get: HttpGet | None = None,
 ) -> Path | None:
-    """Rebuild ``shapes.jsonl`` and the manifest's ``structureIds`` / ``linkedIds`` from current data.
+    """Rebuild ``shapes.jsonl`` and the manifest's ``structureIds`` / ``linkedIds`` / ``questionableIds``.
 
     Returns the path of ``shapes.jsonl``, or None when there is nothing to describe (no manifest
     and no ingested sections). An unchanged file is not rewritten.
@@ -337,6 +340,7 @@ def write_location_shapes(
     if not rows and not records:
         return None
     known = {record.id: (record.z, record.parent_id) for record in records}
+    questionable = {record.id for record in records if record.questionable}
     links = collect_links(output, known, refresh=refresh, http_get=http_get)
 
     # Targets, and the locations a target can borrow its seed from. Every other location is skipped:
@@ -377,6 +381,11 @@ def write_location_shapes(
             ids = [int(i) for i in row.get("locationIds", [])]
             row["structureIds"] = [known[i][1] if i in known else None for i in ids]
             row["linkedIds"] = [links.get(i, []) for i in ids]
+            flagged = [i for i in ids if i in questionable]
+            if flagged:
+                row["questionableIds"] = flagged
+            else:
+                row.pop("questionableIds", None)
             decorated.append(json.dumps(row, separators=(",", ":")))
         write_text_if_changed(output / MANIFEST_FILENAME, "\n".join(decorated) + "\n")
     return path
