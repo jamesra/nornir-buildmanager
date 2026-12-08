@@ -178,6 +178,8 @@ NON_VOLUME_FIND_LITERALS = {
     ('operations/segmentationtraining/circles.py', 'CIRCULARSTRING'): 'str.find on a WKT string, not an XPath',
     ('operations/segmentationtraining/remote_tiles.py', 'Sections'):
         'root.find on a remote Viking volume XML document, not VolumeData',
+    ('operations/vikingxml.py', 'ChannelInfo'): 'find on the exported .VikingXML Section (q001252), not VolumeData',
+    ('operations/vikingxml.py', 'Pyramid'): 'findall on the exported .VikingXML Section (q001252), not VolumeData',
 }
 
 _PLACEHOLDER = re.compile(r"#\w+|%\(\w+\)[sdg]|%[sdg]|\{[^}]*\}")

@@ -296,6 +296,7 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
     RemoveDuplicateScaleEntries(OutputVolumeNode, units_of_measure, units_per_pixel)
 
     missing_stos = ParseStos(InputVolumeNode, OutputVolumeNode, StosMapName, StosGroupName)
+    cmp_overlays = PlanCmpOverlays(InputVolumeNode, OutputVolumeNode, StosMapName, StosGroupName)
 
     KeepExistingDefaultStosGroup(OutputXMLFilename, OutputVolumeNode)
     WarnDroppedStosGroups(OutputXMLFilename, OutputVolumeNode)
@@ -324,6 +325,9 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
             # re-run without -Host) does not drop the URL set by an earlier CreateVikingXML -Host (docs tutorial, 2026-12-06).
             SetVolumePath(tmp_xml_filename, previous_path)
             Url = previous_path
+
+        # After the About.xml merge, so a ChannelInfo About.xml gives a section wins over the generated one (q001252).
+        ApplyCmpOverlays(tmp_xml_filename, cmp_overlays)
 
         os.replace(tmp_xml_filename, OutputXMLFilename)
     except BaseException:
@@ -790,6 +794,173 @@ def _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName: str, S
             report_iterate_complete(track_id, total_stos)
 
     return num_stos
+
+
+# A CMP-only section (no channel in the registration channel, e.g. RC1's 0, RPC1's 565) is shown on the TEM section
+# it was registered to: that section gets a ChannelInfo with its own image, then the CMP section's channels, which
+# Viking draws through the CMP section's own slice-to-volume transform (q001252, "registration-control").
+# Shape and colors follow RC1's and RPC1's About.xml.
+_SELECTED_CHANNEL_ATTRIBS = {'Channel': 'Selected', 'Color': '0xFFFFFF', 'Section': 'Selected'}
+_CMP_STAIN_COLORS = {'gaba': '0xFF0000', 'glycine': '0x00FF00', 'glutamate': '0x0000FF', 'agb': '0x0000FF',
+                     'taurine': '0xFF8000'}
+_CMP_DEFAULT_COLORS = ('0xFF0000', '0x00FF00', '0x0000FF', '0xFFFF00', '0x00FFFF', '0xFF00FF')
+
+# TEM section number -> [(CMP-only section number, [(channel name, exported image name)])]
+CmpOverlays = dict[int, list[tuple[int, list[tuple[str, str]]]]]
+
+
+def _registration_channel_names(InputVolumeNode, stos_group_names: list[str]) -> set[str]:
+    """Casefolded control channel names of the exported StosGroups' transforms; ``{'tem'}`` when they record none."""
+    names: set[str] = set()
+    for block_node in InputVolumeNode.findall('Block'):
+        for group_name in stos_group_names:
+            group = block_node.GetChildByAttrib('StosGroup', 'Name', group_name)
+            if group is None:
+                continue
+            for transform in group.findall('SectionMappings/Transform'):
+                name = transform.attrib.get('ControlChannelName')
+                if name:
+                    names.add(name.casefold())
+    return names or {'tem'}
+
+
+def _cmp_only_sections(block_node, registration_channels: set[str]) -> dict[int, list[str]]:
+    """Sections of the block none of whose channels is a registration channel: number -> channel names."""
+    sections: dict[int, list[str]] = {}
+    for section in block_node.Sections:
+        names = [channel.Name for channel in section.Channels if channel.Name]
+        if names and not {name.casefold() for name in names} & registration_channels:
+            sections[int(section.Number)] = names
+    return sections
+
+
+def _registration_controls(block_node, mapped_sections: set[int], cmp_sections: set[int]) -> dict[int, list[int]]:
+    """For each section in *mapped_sections*, the non-CMP sections a pairwise transform registers it to, best first.
+
+    Reads every StosGroup of the block. Composed slice-to-volume transforms (they carry
+    ``ControlToVolumeTransformChecksum``) are skipped: their control is the volume's root section, not the image the
+    section was registered to. Controls named by more StosGroups come first, then the nearest section.
+    """
+    votes: dict[int, dict[int, int]] = {number: {} for number in mapped_sections}
+    for group in block_node.StosGroups:
+        for mapping in group.SectionMappings:
+            mapped = mapping.MappedSectionNumber
+            if mapped is None or int(mapped) not in votes:
+                continue
+            controls = {int(transform.ControlSectionNumber) for transform in mapping.Transforms
+                        if 'ControlToVolumeTransformChecksum' not in transform.attrib}
+            counts = votes[int(mapped)]
+            for control in controls - cmp_sections:
+                counts[control] = counts.get(control, 0) + 1
+    return {mapped: sorted(counts, key=lambda control: (-counts[control], abs(control - mapped), control))
+            for mapped, counts in votes.items()}
+
+
+def _cmp_channel_images(output_section: ETree.Element, channel_names: list[str]) -> list[tuple[str, str]]:
+    """(channel, exported image name) for each channel: its Tileset, else its Pyramid with the most levels."""
+    images: list[tuple[str, str]] = []
+    for channel in channel_names:
+        prefix = channel + '.'
+        tilesets = [node.attrib['name'] for node in output_section.findall('Tileset')
+                    if node.attrib.get('name', '').startswith(prefix)]
+        if tilesets:
+            images.append((channel, tilesets[0]))
+            continue
+        pyramids = [node for node in output_section.findall('Pyramid') if node.attrib.get('Name', '').startswith(prefix)]
+        if pyramids:
+            best = max(pyramids, key=lambda node: len(node.findall('Level')))
+            images.append((channel, best.attrib['Name']))
+    return images
+
+
+def PlanCmpOverlays(InputVolumeNode, OutputVolumeNode: ETree.Element, StosMapName: str | None,
+                    StosGroupName: str | list[str] | None) -> CmpOverlays:
+    """Log one line per CMP-only section and return the ChannelInfo entries to add to the TEM sections showing them.
+
+    A CMP-only section is shown on the TEM section it was registered to when it has a slice-to-volume transform in
+    the export; one without is listed with a warning and not shown (q001252).
+    """
+    logger = logging.getLogger(__name__)
+    registration_channels = _registration_channel_names(InputVolumeNode, _normalize_stos_group_names(StosGroupName))
+    registered = {int(stos.attrib['mappedSection']) for stos in OutputVolumeNode.iter('stos')}
+    output_sections = {int(node.attrib['Number']): node for node in OutputVolumeNode.iter('Section')}
+    in_map = f" in StosMap '{StosMapName}'" if StosMapName else " (no StosMap exported)"
+
+    overlays: CmpOverlays = {}
+    for block_node in InputVolumeNode.findall('Block'):
+        cmp_sections = _cmp_only_sections(block_node, registration_channels)
+        if not cmp_sections:
+            continue
+        mapped = {number for number in cmp_sections if number in registered}
+        controls = _registration_controls(block_node, mapped, set(cmp_sections)) if mapped else {}
+        for number, channels in sorted(cmp_sections.items()):
+            label = f"CreateVikingXML: CMP section {number} ({', '.join(channels)})"
+            if number not in registered:
+                logger.warning(f"{label}: not registered (no slice-to-volume transform{in_map}); not shown on a TEM "
+                               "section")
+                continue
+            candidates = [control for control in controls.get(number, []) if control in output_sections]
+            if not candidates:
+                logger.warning(f"{label}: registered, but no StosGroup registers it to a TEM section; not shown on a "
+                               "TEM section")
+                continue
+            images = _cmp_channel_images(output_sections[number], channels)
+            if not images:
+                logger.warning(f"{label}: no exported Tileset or Pyramid; not shown on a TEM section")
+                continue
+            control = candidates[0]
+            others = f" (also registered to {', '.join(str(c) for c in candidates[1:])})" if len(candidates) > 1 else ""
+            logger.info(f"{label}: shown on TEM section {control}{others}")
+            overlays.setdefault(control, []).append((number, images))
+    return overlays
+
+
+def _cmp_channel_info(cmp_list: list[tuple[int, list[tuple[str, str]]]]) -> ETree.Element:
+    """ChannelInfo for a TEM section: the selected image in white, then each CMP image from its fixed section.
+
+    Known stains keep RC1's colors; the others take the first unused of red, green, blue, yellow, cyan, magenta.
+    """
+    entries = [(number, channel, image) for number, images in cmp_list for channel, image in images]
+    colors: list[str | None] = [_CMP_STAIN_COLORS.get(channel.casefold()) for _, channel, _ in entries]
+    used = {color for color in colors if color is not None}
+    spare = [color for color in _CMP_DEFAULT_COLORS if color not in used]
+    for index, color in enumerate(colors):
+        if color is None:
+            colors[index] = spare.pop(0) if spare else '0xFFFFFF'
+
+    info = ETree.Element('ChannelInfo')
+    ETree.SubElement(info, 'Channel', _SELECTED_CHANNEL_ATTRIBS)
+    for (number, _channel, image), color in zip(entries, colors):
+        ETree.SubElement(info, 'Channel', {'Channel': image, 'Color': str(color), 'Section': f'{number:04d}'})
+    return info
+
+
+def ApplyCmpOverlays(volume_xml_path: str, overlays: CmpOverlays) -> None:
+    """Add each planned ChannelInfo to its TEM section in the written .VikingXML.
+
+    A section that already has a ChannelInfo (from About.xml) keeps it: About.xml wins.
+    """
+    if not overlays:
+        return
+    logger = logging.getLogger(__name__)
+    tree = ETree.parse(volume_xml_path)
+    sections = {node.attrib.get('Number'): node for node in tree.getroot().iter('Section')}
+    changed = False
+    for control, cmp_list in sorted(overlays.items()):
+        section = sections.get(str(control))
+        if section is None:
+            continue
+        shown = ', '.join(str(number) for number, _ in cmp_list)
+        if section.find('ChannelInfo') is not None:
+            logger.info(f"CreateVikingXML: TEM section {control} keeps its About.xml ChannelInfo; CMP section {shown} "
+                        "not added to it")
+            continue
+        section.insert(0, _cmp_channel_info(cmp_list))
+        changed = True
+
+    if changed:
+        ETree.indent(tree, space='  ')
+        tree.write(volume_xml_path, encoding='utf-8', xml_declaration=True)
 
 
 def ParseSections(InputVolumeNode, OutputVolumeNode):

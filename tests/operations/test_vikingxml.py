@@ -16,11 +16,14 @@ from nornir_buildmanager.exceptions import NornirUserException
 from nornir_buildmanager.operations import vikingxml
 from nornir_buildmanager.volumemanager.blocknode import BlockNode
 from nornir_buildmanager.volumemanager.channelnode import ChannelNode
+from nornir_buildmanager.volumemanager.filternode import FilterNode
 from nornir_buildmanager.volumemanager.mappingnode import MappingNode
 from nornir_buildmanager.volumemanager.sectionmappingsnode import SectionMappingsNode
 from nornir_buildmanager.volumemanager.sectionnode import SectionNode
 from nornir_buildmanager.volumemanager.stosgroupnode import StosGroupNode
 from nornir_buildmanager.volumemanager.stosmapnode import StosMapNode
+from nornir_buildmanager.volumemanager.tilepyramidnode import TilePyramidNode
+from nornir_buildmanager.volumemanager.tilesetnode import TilesetNode
 from nornir_buildmanager.volumemanager.transformnode import TransformNode
 from nornir_buildmanager.volumemanager.volumenode import VolumeNode
 
@@ -913,3 +916,138 @@ def test_agreeing_sections_log_no_scale_warning(caplog: pytest.LogCaptureFixture
     with caplog.at_level(logging.WARNING, logger=vikingxml.__name__):
         assert vikingxml.DetermineVolumeScale(volume, 'TestMap', 'SliceToVolume1') == ('nm', 2.18)
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def _stos_transform(mapped: int, control: int, mapped_channel: str, **attrib: str) -> SectionMappingsNode:
+    """A SectionMappings node holding one TEM-control transform mapped -> control."""
+    section_mapping = SectionMappingsNode.Create(MappedSectionNumber=mapped)
+    transform = TransformNode.Create(Name="stos", Type="Grid", Path=f"{mapped}-{control}.stos",
+                                     attrib={'ControlChannelName': 'TEM', 'MappedChannelName': mapped_channel, **attrib})
+    transform.ControlSectionNumber = control
+    transform.MappedSectionNumber = mapped
+    section_mapping.append(transform)
+    return section_mapping
+
+
+def _cmp_volume(volume_dir: str, cmp_pair: bool = True) -> VolumeNode:
+    """RPC1's layout (q001252): TEM sections 564 and 566 (the root), CMP-only 565 (channel yy) registered to 564 in
+    CMP16 (left out when *cmp_pair* is False) and composed to the root in SliceToVolume1, and CMP-only 0 (GABA,
+    Glycine) that the StosMap does not register."""
+    volume = VolumeNode.Create(Name="TestVolume", Path=volume_dir)
+    block = BlockNode.Create(Name="TEM", Path="TEM")
+    volume.append(block)
+    for number, channels in ((0, ['GABA', 'Glycine']), (564, ['TEM']), (565, ['yy']), (566, ['TEM'])):
+        section = SectionNode.Create(number, f'{number:04d}', f'{number:04d}')
+        block.append(section)
+        for name in channels:
+            channel = ChannelNode.Create(name)
+            section.append(channel)
+            for filter_name in ('Raw8', 'Leveled'):
+                filter_node = FilterNode.Create(filter_name)
+                channel.append(filter_node)
+                filter_node.append(TilePyramidNode.Create(NumberOfTiles=1))
+                if name == 'yy' and filter_name == 'Leveled':
+                    tileset = TilesetNode.Create()
+                    tileset.attrib.update({'TileXDim': '512', 'TileYDim': '512', 'FilePrefix': '',
+                                           'FilePostfix': '.png', 'CoordFormat': '03d'})
+                    filter_node.append(tileset)
+
+    stos_map = StosMapNode.Create(Name="SliceToVolume")
+    stos_map.CenterSection = 566
+    stos_map.append(MappingNode.Create(566, [564, 565]))
+    block.append(stos_map)
+
+    slice_to_volume = StosGroupNode.Create(Name="SliceToVolume1", Downsample=1)
+    slice_to_volume.append(_stos_transform(564, 566, 'TEM'))
+    slice_to_volume.append(_stos_transform(565, 566, 'yy', ControlToVolumeTransformChecksum='abc'))
+    block.append(slice_to_volume)
+    if cmp_pair:
+        cmp_group = StosGroupNode.Create(Name="CMP16", Downsample=16)
+        cmp_group.append(_stos_transform(565, 564, 'yy'))
+        block.append(cmp_group)
+
+    _write_pending_stos_files(volume, 'SliceToVolume1')
+    return volume
+
+
+def _export_cmp(volume_dir: str, about: str | None = None, cmp_pair: bool = True) -> ETree.Element:
+    """CreateVikingXML of ``_cmp_volume`` with SliceToVolume / SliceToVolume1, and ``about`` as its About.xml."""
+    volume = _cmp_volume(volume_dir, cmp_pair)
+    if about is not None:
+        _write_text(os.path.join(volume_dir, 'About.xml'), about)
+    vikingxml.CreateVikingXML(VolumeNode=volume, OutputFile="Test", StosMapName='SliceToVolume',
+                              StosGroupName='SliceToVolume1')
+    return ETree.parse(os.path.join(volume_dir, "Test.VikingXML")).getroot()
+
+
+def _channel_info(root: ETree.Element, number: int) -> list[dict[str, str]] | None:
+    """The Channel attributes of section *number*'s ChannelInfo, or None when it has none."""
+    section = root.find(f"Sections/Section[@Number='{number}']")
+    assert section is not None
+    info = section.find('ChannelInfo')
+    return None if info is None else [dict(channel.attrib) for channel in info.findall('Channel')]
+
+
+def test_a_registered_cmp_section_is_shown_on_the_tem_section_it_was_registered_to(
+        tmp_path, caplog: pytest.LogCaptureFixture) -> None:
+    """q001252 registration-control: 565 is shown on 564 (its CMP16 control), not on the root its composed
+    slice-to-volume transform names; 0, which has no slice-to-volume transform, is listed with a warning."""
+    with caplog.at_level(logging.INFO, logger=vikingxml.__name__):
+        root = _export_cmp(str(tmp_path))
+
+    assert _channel_info(root, 564) == [
+        {'Channel': 'Selected', 'Color': '0xFFFFFF', 'Section': 'Selected'},
+        {'Channel': 'yy.Leveled', 'Color': '0xFF0000', 'Section': '0565'},
+    ]
+    section_564 = root.find("Sections/Section[@Number='564']")
+    assert section_564 is not None and section_564[0].tag == 'ChannelInfo'
+    for number in (0, 565, 566):
+        assert _channel_info(root, number) is None
+
+    messages = {r.getMessage(): r.levelno for r in caplog.records if r.name == vikingxml.__name__}
+    assert messages.get('CreateVikingXML: CMP section 565 (yy): shown on TEM section 564') == logging.INFO
+    unregistered = [m for m, level in messages.items() if 'CMP section 0 (GABA, Glycine)' in m]
+    assert len(unregistered) == 1 and 'not registered' in unregistered[0]
+    assert messages[unregistered[0]] == logging.WARNING
+
+
+def test_an_about_xml_channel_info_for_the_tem_section_wins(tmp_path, caplog: pytest.LogCaptureFixture) -> None:
+    about = ('<Volume><Section Number="564"><ChannelInfo>'
+             '<Channel Channel="Selected" Color="0xFFFFFF" Section="Selected"/>'
+             '<Channel Channel="yy.Raw8.Pyramid" Color="0x00FF00" Section="0565"/>'
+             '</ChannelInfo></Section></Volume>')
+    with caplog.at_level(logging.INFO, logger=vikingxml.__name__):
+        root = _export_cmp(str(tmp_path), about)
+
+    assert _channel_info(root, 564) == [
+        {'Channel': 'Selected', 'Color': '0xFFFFFF', 'Section': 'Selected'},
+        {'Channel': 'yy.Raw8.Pyramid', 'Color': '0x00FF00', 'Section': '0565'},
+    ]
+    assert any('TEM section 564 keeps its About.xml ChannelInfo' in r.getMessage() for r in caplog.records)
+
+
+def test_a_cmp_section_without_a_pairwise_tem_control_is_warned_about_not_shown(
+        tmp_path, caplog: pytest.LogCaptureFixture) -> None:
+    """Only the composed SliceToVolume1 transform registers 565: its control (the root) is not where 565 was
+    registered, so nothing is injected and the export still succeeds."""
+    with caplog.at_level(logging.WARNING, logger=vikingxml.__name__):
+        root = _export_cmp(str(tmp_path), cmp_pair=False)
+
+    for number in (0, 564, 565, 566):
+        assert _channel_info(root, number) is None
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and 'CMP section' in r.getMessage()]
+    assert len(warnings) == 2
+    assert any('CMP section 565 (yy): registered, but no StosGroup' in w for w in warnings)
+
+
+def test_cmp_channel_colors_follow_rc1() -> None:
+    """Known stains keep RC1's About.xml colors; other channels take the first unused primary."""
+    info = vikingxml._cmp_channel_info([(0, [('Glutamate', 'Glutamate.Leveled'), ('Glycine', 'Glycine.Leveled'),
+                                             ('GABA', 'GABA.Leveled'), ('Q', 'Q.Leveled')])])
+    assert [(c.attrib['Channel'], c.attrib['Color'], c.attrib['Section']) for c in info.findall('Channel')] == [
+        ('Selected', '0xFFFFFF', 'Selected'),
+        ('Glutamate.Leveled', '0x0000FF', '0000'),
+        ('Glycine.Leveled', '0x00FF00', '0000'),
+        ('GABA.Leveled', '0xFF0000', '0000'),
+        ('Q.Leveled', '0xFFFF00', '0000'),
+    ]
