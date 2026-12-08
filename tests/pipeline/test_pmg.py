@@ -10,6 +10,7 @@ import unittest
 
 from nornir_buildmanager.importers.pmg import PMGInfo, ParsePMGFilename
 import nornir_buildmanager.importers.pmg as pmg
+import nornir_buildmanager.exceptions
 import nornir_buildmanager.volumemanager
 from nornir_imageregistration.files.mosaicfile import MosaicFile
 import nornir_shared.files
@@ -206,7 +207,10 @@ class PMGBuildTest(PMGTest):
         BruteLevel = 8
 
         self.RunCreateBlobFilter(Channels="*", Levels=[8, 16, BruteLevel], Filter="Leveled")
-        self.RunAlignSections(Channels="*", Filters="Blob", Levels=BruteLevel, NoFlipCheck=True)
+        # Both 6263_NoDapi pairs register below the ambiguity weight, so AlignSections stops the run after writing
+        # them (James, q001269). The test goes on from the written .stos files to exercise the later stages.
+        with self.assertRaises(nornir_buildmanager.exceptions.AllBrutePosesAmbiguousError):
+            self.RunAlignSections(Channels="*", Filters="Blob", Levels=BruteLevel, NoFlipCheck=True)
 
         self.RunAssembleStosOverlays(Group="StosBrute", Downsample=BruteLevel, StosMap='PotentialRegistrationChain')
         self.RunSelectBestRegistrationChain(Group="StosBrute", Downsample=BruteLevel, InputStosMap='PotentialRegistrationChain', OutputStosMap='FinalStosMap')

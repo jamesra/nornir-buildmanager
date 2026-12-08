@@ -109,9 +109,6 @@ class TilePyramidNode(XContainerElementWrapper, PyramidLevelHandler):
         the passed level has all of the tiles and that they are valid
         :return: True if the level should not have its contents validated
         """
-        if level_node.TilesValidated is None:
-            return False, 'TilesValidated is not set'
-            
         level_full_path = level_node.FullPath
 
         if self.Parent is None:  # Don't check for validity if our node has not been added to the tree yet
@@ -128,6 +125,15 @@ class TilePyramidNode(XContainerElementWrapper, PyramidLevelHandler):
         if level_has_changes:
             prettyoutput.Log('Validating tiles in {0}, directory was modified since last check'.format(level_full_path))
             nornir_buildmanager.operations.tile.VerifyTiles(level_node)
+        elif level_node.TilesValidated is None:
+            # Never validated, e.g. a level from an older volume: count its tiles rather than report it invalid.
+            # An invalid level is regenerated and then cleaned, and level 1 cannot be regenerated, so reporting
+            # it invalid deleted the source tiles.
+            prettyoutput.Log('Validating tiles in {0}, tiles were never validated'.format(level_full_path))
+            nornir_buildmanager.operations.tile.VerifyTiles(level_node)
+
+        if level_node.TilesValidated is None:
+            return False, 'TilesValidated is not set'
 
         # The "No modifications since last validation case"
         if self.NumberOfTiles == level_node.TilesValidated:
