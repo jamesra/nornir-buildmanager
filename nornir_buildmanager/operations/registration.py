@@ -117,6 +117,9 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
     TranslateReportPath = nornir_buildmanager.volumemanager.mosaicbasenode.MosaicBaseNode.GetFilename(
         OutputTransformName, "_TranslateReport", Ext=".json")
     translate_report_full_path = os.path.join(TransformParentNode.FullPath, TranslateReportPath)
+    # The final relaxed graph translate used: one tab-separated row per edge (TranslateReport.save_graph).
+    TranslateGraphPath = nornir_buildmanager.volumemanager.mosaicbasenode.MosaicBaseNode.GetFilename(
+        OutputTransformName, "_Graph", Ext=".tsv")
 
     # Now that the settings file exists, check if we have offsets to load
     if not os.path.exists(manual_offsets_data_node.FullPath) and \
@@ -207,7 +210,8 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
             OutputTransformNode.ResetChecksum()
 
             _SaveTranslateReport(translate_report, translate_report_full_path, TranslateReportPath,
-                                 TransformParentNode, OutputTransformNode, Logger)
+                                 TransformParentNode, OutputTransformNode, Logger,
+                                 graph_path=TranslateGraphPath)
 
             print("%s -> %s" % (OutputTransformNode.FullPath,
                                 nornir_imageregistration.MosaicFile.LoadChecksum(OutputTransformNode.FullPath)))
@@ -263,12 +267,20 @@ def _RestoreManualOffsets(offsets_path: str, report_path: str, output_transform_
 
 
 def _SaveTranslateReport(report, report_full_path: str, report_path: str, transform_parent_node,
-                         output_transform_node, Logger) -> None:
-    """Write the translate report beside the mosaic and surface a join that needs review."""
+                         output_transform_node, Logger, *, graph_path: str) -> None:
+    """Write the translate report and its graph beside the mosaic and surface a join that needs review.
+
+    :param graph_path: File name of the graph (report.save_graph), in the report's folder.
+    """
     report.save(report_full_path)
     report_node = nornir_buildmanager.volumemanager.datanode.DataNode.Create(Name="Translate Report",
                                                                              Path=report_path)
     transform_parent_node.UpdateOrAddChildByAttrib(report_node, 'Name')
+
+    report.save_graph(os.path.join(os.path.dirname(report_full_path), graph_path))
+    graph_node = nornir_buildmanager.volumemanager.datanode.DataNode.Create(Name="Translate Graph",
+                                                                            Path=graph_path)
+    transform_parent_node.UpdateOrAddChildByAttrib(graph_node, 'Name')
 
     if report.needs_review:
         output_transform_node.attrib['NeedsReview'] = '1'

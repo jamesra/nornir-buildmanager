@@ -104,17 +104,18 @@ class TestSaveTranslateReport(_TempDir):
         parent = _FakeParentNode()
         with mock.patch.object(registration.prettyoutput, 'LogErr') as logged:
             registration._SaveTranslateReport(report, self.report_path, os.path.basename(self.report_path),
-                                              parent, node, None)
+                                              parent, node, None, graph_path='Translated_Prune_Graph.tsv')
         self.assertEqual('1', node.attrib['NeedsReview'])
         self.assertIn('group 1 (300 tiles)', str(logged.call_args))
         with open(self.report_path) as f:
             self.assertTrue(json.load(f)['needs_review'])
-        self.assertEqual(1, len(parent.children))
+        self.assertEqual(['Translate Report', 'Translate Graph'], [c.attrib['Name'] for c in parent.children])
+        self.assertTrue(os.path.exists(os.path.join(self.tmpdir, 'Translated_Prune_Graph.tsv')))
 
     def test_a_clean_report_clears_an_old_review_mark(self):
         node = _FakeTransformNode({'NeedsReview': '1'})
         registration._SaveTranslateReport(TranslateReport(), self.report_path, os.path.basename(self.report_path),
-                                          _FakeParentNode(), node, None)
+                                          _FakeParentNode(), node, None, graph_path='Translated_Prune_Graph.tsv')
         self.assertNotIn('NeedsReview', node.attrib)
 
 
