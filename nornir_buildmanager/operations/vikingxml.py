@@ -328,6 +328,8 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
             SetVolumePath(tmp_xml_filename, previous_path)
             Url = previous_path
 
+        # About.xml ChannelInfo written when images had filter-only names names the <channel>.<filter> image (q001262).
+        MapFilterOnlyChannelNames(tmp_xml_filename)
         # After the About.xml merge, so a ChannelInfo About.xml gives a section wins over the generated one (q001252).
         ApplyCmpOverlays(tmp_xml_filename, cmp_overlays)
 
@@ -972,6 +974,100 @@ def ApplyCmpOverlays(volume_xml_path: str, overlays: CmpOverlays) -> None:
             continue
         section.insert(0, _cmp_channel_info(cmp_list))
         changed = True
+
+    if changed:
+        ETree.indent(tree, space='  ')
+        tree.write(volume_xml_path, encoding='utf-8', xml_declaration=True)
+
+
+def _attribute_key(element: ETree.Element, name: str) -> str | None:
+    """The key of *element*'s attribute named *name*, compared case-insensitively as Viking does, or None."""
+    folded = name.casefold()
+    return next((key for key in element.attrib if key.casefold() == folded), None)
+
+
+def _section_image_names(section: ETree.Element) -> set[str]:
+    """The names Viking knows a section's images by: each Tileset's ``name`` and each Pyramid's ``Name``."""
+    names = {node.attrib.get('name', '') for node in section.findall('Tileset')}
+    names |= {node.attrib.get('Name', '') for node in section.findall('Pyramid')}
+    names.discard('')
+    return names
+
+
+def _filter_images(section: ETree.Element, filter_name: str) -> dict[str, str]:
+    """Channel -> exported image name of each channel of *section* with a filter named *filter_name*.
+
+    The channel's Tileset ``<channel>.<filter>`` when it has one, else its Pyramid ``<channel>.<filter>.Pyramid``.
+    """
+    images: dict[str, str] = {}
+    for node in section.findall('Tileset'):
+        name = node.attrib.get('name', '')
+        channel, dot, rest = name.partition('.')
+        if dot and rest == filter_name:
+            images.setdefault(channel, name)
+    for node in section.findall('Pyramid'):
+        name = node.attrib.get('Name', '')
+        if not name.endswith('.Pyramid'):
+            continue
+        channel, dot, rest = name[:-len('.Pyramid')].partition('.')
+        if dot and rest == filter_name:
+            images.setdefault(channel, name)
+    return images
+
+
+def MapFilterOnlyChannelNames(volume_xml_path: str) -> None:
+    """Rename ChannelInfo channels that name only a filter to that section's ``<channel>.<filter>`` image (q001262).
+
+    Exports before ``<channel>.<filter>`` names called a section's images by filter alone, and About.xml files
+    written then (RPC1's) still say e.g. ``Channel="InvertedLeveledShadingCorrected"``, which matches no image now.
+    A name that is an image of the section the entry shows is kept. A filter that only one channel of that section
+    has is mapped to it; a filter several channels have is left alone with a warning, since picking one could show
+    the wrong stain. ``Above``/``Below`` entries and sections not in the export are not checked.
+    """
+    logger = logging.getLogger(__name__)
+    tree = ETree.parse(volume_xml_path)
+    sections: dict[int, ETree.Element] = {}
+    for node in tree.getroot().iter('Section'):
+        try:
+            sections[int(node.attrib.get('Number', ''))] = node
+        except ValueError:
+            continue
+
+    changed = False
+    for number, section in sorted(sections.items()):
+        for entry in section.findall('ChannelInfo/Channel'):
+            channel_key = _attribute_key(entry, 'Channel')
+            if channel_key is None:
+                continue
+            name = entry.attrib[channel_key]
+            if not name or name.casefold() == 'selected':
+                continue
+            section_key = _attribute_key(entry, 'Section')
+            shown = entry.attrib[section_key] if section_key else 'Selected'
+            if shown.casefold() == 'selected':
+                shown_number = number
+            else:
+                try:
+                    shown_number = int(shown)
+                except ValueError:
+                    continue  # Above / Below: depends on the reference section Viking shows
+            shown_section = sections.get(shown_number)
+            if shown_section is None or name in _section_image_names(shown_section):
+                continue
+
+            label = f"CreateVikingXML: section {number} ChannelInfo channel '{name}' (section {shown_number})"
+            images = _filter_images(shown_section, name)
+            if len(images) == 1:
+                image = next(iter(images.values()))
+                entry.set(channel_key, image)
+                changed = True
+                logger.info(f"{label}: names only a filter; mapped to image '{image}'")
+            elif images:
+                logger.warning(f"{label}: names only a filter that channels {', '.join(sorted(images))} all have; "
+                               f"left unmapped, Viking finds no image. Name one of "
+                               f"{', '.join(images[c] for c in sorted(images))} in About.xml")
+            else:
+                logger.warning(f"{label}: matches no image or filter of section {shown_number}; Viking finds no image")
 
     if changed:
         ETree.indent(tree, space='  ')

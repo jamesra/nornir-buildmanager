@@ -1089,6 +1089,58 @@ def test_an_about_xml_channel_info_for_the_tem_section_wins(tmp_path, caplog: py
     assert any('TEM section 564 keeps its About.xml ChannelInfo' in r.getMessage() for r in caplog.records)
 
 
+def _about_channel_info(section: int, channel: str, shown: str) -> str:
+    """An About.xml giving *section* RPC1's ChannelInfo shape: Selected, then *channel* from section *shown*."""
+    return (f'<Volume><Section Number="{section}"><ChannelInfo>'
+            '<Channel Channel="Selected" Color="0xFFFFFF" Section="Selected"/>'
+            f'<Channel Channel="{channel}" Color="0xFF0000" Section="{shown}"/>'
+            '</ChannelInfo></Section></Volume>')
+
+
+@pytest.mark.parametrize(("filter_name", "image"), [("Leveled", "yy.Leveled"), ("Raw8", "yy.Raw8.Pyramid")])
+def test_an_about_xml_channel_naming_only_a_filter_is_mapped_to_its_image(
+        tmp_path, caplog: pytest.LogCaptureFixture, filter_name: str, image: str) -> None:
+    """q001262: RPC1's About.xml says Channel="InvertedLeveledShadingCorrected" for section 565, whose image is
+    yy.InvertedLeveledShadingCorrected; the only channel with that filter names it (its Tileset, else its Pyramid)."""
+    with caplog.at_level(logging.INFO, logger=vikingxml.__name__):
+        root = _export_cmp(str(tmp_path), _about_channel_info(564, filter_name, '0565'))
+
+    assert _channel_info(root, 564) == [
+        {'Channel': 'Selected', 'Color': '0xFFFFFF', 'Section': 'Selected'},
+        {'Channel': image, 'Color': '0xFF0000', 'Section': '0565'},
+    ]
+    mapped = [r for r in caplog.records if 'names only a filter; mapped' in r.getMessage()]
+    assert len(mapped) == 1 and mapped[0].levelno == logging.INFO
+    assert f"section 564 ChannelInfo channel '{filter_name}' (section 565)" in mapped[0].getMessage()
+
+
+def test_a_filter_several_channels_have_is_left_unmapped_with_a_warning(
+        tmp_path, caplog: pytest.LogCaptureFixture) -> None:
+    """Section 0 has GABA and Glycine, both Leveled: picking one could show the wrong stain, so the name stays."""
+    with caplog.at_level(logging.INFO, logger=vikingxml.__name__):
+        root = _export_cmp(str(tmp_path), _about_channel_info(566, 'Leveled', '0000'))
+
+    channels = _channel_info(root, 566)
+    assert channels is not None and channels[1]['Channel'] == 'Leveled'
+    warnings = [r.getMessage() for r in caplog.records
+                if r.levelno == logging.WARNING and "channel 'Leveled' (section 0)" in r.getMessage()]
+    assert len(warnings) == 1
+    assert 'GABA, Glycine' in warnings[0] and 'GABA.Leveled.Pyramid, Glycine.Leveled.Pyramid' in warnings[0]
+
+
+def test_a_channel_naming_an_image_or_the_selected_section_is_kept(tmp_path) -> None:
+    """A full image name, and an entry for the viewed section, are left as About.xml wrote them."""
+    about = ('<Volume><Section Number="564"><ChannelInfo>'
+             '<Channel Channel="Selected" Color="0xFFFFFF" Section="Selected"/>'
+             '<Channel Channel="yy.Leveled.Pyramid" Color="0x00FF00" Section="0565"/>'
+             '<Channel Channel="TEM.Raw8.Pyramid" Color="0x0000FF" Section="Selected"/>'
+             '</ChannelInfo></Section></Volume>')
+    root = _export_cmp(str(tmp_path), about)
+
+    assert [c['Channel'] for c in _channel_info(root, 564) or []] == ['Selected', 'yy.Leveled.Pyramid',
+                                                                      'TEM.Raw8.Pyramid']
+
+
 def test_a_cmp_section_without_a_pairwise_tem_control_is_warned_about_not_shown(
         tmp_path, caplog: pytest.LogCaptureFixture) -> None:
     """Only the composed SliceToVolume1 transform registers 565: its control (the root) is not where 565 was

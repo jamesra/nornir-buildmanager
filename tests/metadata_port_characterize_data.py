@@ -179,6 +179,8 @@ NON_VOLUME_FIND_LITERALS = {
     ('operations/segmentationtraining/remote_tiles.py', 'Sections'):
         'root.find on a remote Viking volume XML document, not VolumeData',
     ('operations/vikingxml.py', 'ChannelInfo'): 'find on the exported .VikingXML Section (q001252), not VolumeData',
+    ('operations/vikingxml.py', 'ChannelInfo/Channel'):
+        'findall on the exported .VikingXML Section (q001262), not VolumeData',
     ('operations/vikingxml.py', 'Pyramid'): 'findall on the exported .VikingXML Section (q001252), not VolumeData',
 }
 
