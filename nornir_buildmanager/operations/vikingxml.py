@@ -906,8 +906,11 @@ def PlanCmpOverlays(InputVolumeNode, OutputVolumeNode: ETree.Element, StosMapNam
         for number, channels in sorted(cmp_sections.items()):
             label = f"CreateVikingXML: CMP section {number} ({', '.join(channels)})"
             if number not in registered:
-                logger.warning(f"{label}: not registered (no slice-to-volume transform{in_map}); not shown on a TEM "
-                               "section")
+                # Expected after TEMAlign on a volume with CMP sections; say the next step so it doesn't read as a
+                # fault (Docs RC, 1.7.43).
+                logger.warning(f"{label}: not registered yet (no slice-to-volume transform{in_map}); not shown on a "
+                               "TEM section. Expected after TEMAlign: run CMPIntoTEMAlign -start-at CopyStosGroup to "
+                               "register it")
                 continue
             candidates = [control for control in controls.get(number, []) if control in output_sections]
             if not candidates:
