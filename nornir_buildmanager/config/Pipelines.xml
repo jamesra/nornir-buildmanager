@@ -1291,7 +1291,7 @@
                       help="Regular expression describing filters to process"
                       required="False"/>
             <Argument flag="-Downsample" dest="Levels" default="1,2,4,8,16,32,64,128,256" required="False"
-                      help="Comma separated tile pyramid levels to build, e.g. 2,4,8,16,32. Defaults to the standard pyramid AdjustContrast builds. Existing levels with tiles are kept."/>
+                      help="Comma separated tile pyramid levels to build, e.g. 2,4,8,16,32. Defaults to the standard pyramid AdjustContrast builds. Existing levels with tiles are kept, except on a crushed (Quantized) filter, where every coarse level quantized before the per-level rule (or with another histogram) is rebuilt from the level above."/>
         </Arguments>
         <Iterate VariableName="section_node" XPath="Block/Section">
             <RequireSetMembership Attribute="Number" List="#Sections"/>
