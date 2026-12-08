@@ -565,7 +565,7 @@
 
                 <Select VariableName="transform_node" XPath="Transform[@Name='#InputTransform']"/>
 
-                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']"/>
+                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']" Required="Any"/>
                 <PythonCall Function="tile.AutolevelTiles" InputFilter="#FilterNode"
                             OutputFilterName="#OutputFilter" OutputBpp="#OutputBpp">
                     <Parameters>
@@ -608,7 +608,7 @@
             <Iterate VariableName="ChannelNode" XPath="Channel">
                 <RequireMatch Attribute="Name" RegEx="#ChannelsRegEx"/>
 
-                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']"/>
+                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']" Required="Any"/>
                 <PythonCall Function="tile.PrepareAssembledContrastFilter" InputFilter="#FilterNode"
                             OutputFilterName="#OutputFilter"/>
                 <Iterate VariableName="LevelNode" Root="FilterNode" XPath="ImageSet/Level">
@@ -951,7 +951,7 @@
                 <RequireMatch Attribute="Name" RegEx="#ChannelsRegEx"/>
 
                 <Select VariableName="TransformNode" XPath="Transform[@Name='#InputTransformName']"/>
-                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']"/>
+                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']" Required="Any"/>
 
                 <!-- ir-translate, calculate translation for each tile into the greater 
                     mosaic -->
@@ -1064,7 +1064,7 @@
                 <RequireMatch Attribute="Name" RegEx="#ChannelsRegEx"/>
 
                 <Select VariableName="TransformNode" XPath="Transform[@Name='#InputTransformName']"/>
-                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']"/>
+                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']" Required="Any"/>
 
                 <PythonCall Function="registration.GridTransform"
                             OutputTransform="#OutputTransformName" TransformNode="#TransformNode"
@@ -1981,7 +1981,7 @@
             <Iterate VariableName="ChannelNode" XPath="Channel">
                 <RequireMatch Attribute="Name" RegEx="#ChannelRegEx"/>
 
-                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']"/>
+                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']" Required="Any"/>
 
                 <PythonCall Function="channel.CreateBlobFilter" Levels="#BlobDownsampleLevels"
                             InputFilter="#FilterNode" OutputFilterName="#OutputFilterName">
