@@ -138,6 +138,34 @@ class TilePyramidNode(XContainerElementWrapper, PyramidLevelHandler):
         else:
             return False, "Fewer tiles validated than expected in level"
 
+    def IsImportedSourceLevel(self, level_node: LevelNode) -> bool:
+        """True for level 1 of a filter an importer created (Raw8, Raw16, ...): nothing can regenerate it.
+
+        AdjustContrast stamps ``HistogramChecksum`` on the filter it derives (Leveled, since 2014); importers never
+        write it. A filter without it counts as imported, so a derived filter that records no marker (shading
+        correction, Invert) also keeps its level 1: a missed clean is reported, a wrong one loses data (James,
+        q001250). Reads only metadata already loaded.
+        """
+        if level_node.Downsample != 1:
+            return False
+        filter_node = self.Parent
+        if filter_node is None or filter_node.tag != 'Filter':
+            return False
+        return 'HistogramChecksum' not in filter_node.attrib
+
+    def ReportInvalidImportedSourceLevel(self, level_node: LevelNode, reason: str) -> None:
+        """Log an invalid imported level 1 that is kept: section, channel, filter, level, reason and tile counts."""
+        section = self.FindParent('Section')
+        channel = self.FindParent('Channel')
+        filter_node = self.Parent
+        prettyoutput.LogErr(
+            f"Not cleaning level {level_node.Downsample:g} of imported filter: section "
+            f"{section.attrib.get('Number') if section is not None else '?'}, channel "
+            f"{channel.attrib.get('Name') if channel is not None else '?'}, filter "
+            f"{filter_node.attrib.get('Name') if filter_node is not None else '?'}: {reason}. "
+            f"Pyramid expects {self.NumberOfTiles} tiles, {level_node.TilesValidated} validated. "
+            f"Files kept: {level_node.FullPath}")
+
     def TryToMakeLevelValid(self, level_node: LevelNode) -> tuple[bool, str]:
         """
         :param level_node:

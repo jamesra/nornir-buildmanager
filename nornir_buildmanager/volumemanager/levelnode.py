@@ -126,6 +126,22 @@ class LevelNode(volumemanager.XContainerElementWrapper):
 
         return (True, "")
 
+    def CleanIfInvalid(self) -> tuple[bool, str]:
+        """Clean this level if it is invalid, except level 1 of an imported filter: report that one and keep it.
+
+        Every automatic clean of a pyramid level (link loading, link preloading, pipeline Iterate) comes here.
+        Coarser levels and level 1 of derived filters (Leveled) can be rebuilt, so they are cleaned as before.
+        """
+        pyramid = self.Parent
+        if isinstance(pyramid, nornir_buildmanager.volumemanager.TilePyramidNode) and \
+                pyramid.IsImportedSourceLevel(self):
+            valid, reason = self.IsValid()
+            if not valid:
+                pyramid.ReportInvalidImportedSourceLevel(self, reason)
+            return False, reason
+
+        return super().CleanIfInvalid()
+
     @classmethod
     def Create(cls, Level, attrib=None, **extra) -> LevelNode:
 
