@@ -2995,7 +2995,9 @@ def SelectBestRegistrationChain(Parameters, InputGroupNode: nornir_buildmanager.
 
     # A section dropped from the input map kept its old row, and SliceToVolume later stopped on a pair nothing
     # registers any more (Docs RC, 2026-12-06).
-    if _remove_rows_of_dropped_sections(OutputStosMapNode, InputStosMapNode, block_node, Logger):  # type: ignore[arg-type]
+    # Only sections with a channel InputGroupNode registers count: TEMAlign never maps CMP sections (q001233).
+    if _remove_rows_of_dropped_sections(OutputStosMapNode, InputStosMapNode, InputGroupNode, block_node,  # type: ignore[arg-type]
+                                        Logger):
         yield block_node
 
     #    for mappingNode in Mappings:
@@ -3185,24 +3187,73 @@ def _remove_losing_rows(output_map: StosMapNode, mapped: int, winner: int, block
     return bool(removed)
 
 
-def _remove_rows_of_dropped_sections(output_map: StosMapNode, input_map: StosMapNode, block_node: BlockNode,
-                                     logger: logging.Logger) -> bool:
+def _registered_channels(group: StosGroupNode) -> dict[str, str]:
+    """Channel names the transforms of ``group`` register (both sides), casefolded name -> name as written.
+
+    Read from the group's transforms, which the stage has already loaded: no section metadata is read.
+    """
+    channels: dict[str, str] = {}
+    for section_mapping in group.SectionMappings:
+        for transform in section_mapping.Transforms:
+            for attrib in ('MappedChannelName', 'ControlChannelName'):
+                name = transform.attrib.get(attrib)
+                if name:
+                    channels.setdefault(name.casefold(), name)
+    return channels
+
+
+def _mapped_channels_of_pair(block_node: BlockNode, mapped: int, control: int) -> set[str]:
+    """Casefolded mapped-side channel names of the pair's transforms in any StosGroup of the block.
+
+    When no StosGroup holds a transform for the pair, the mapped section's own channels are used instead.
+    """
+    channels = {name.casefold() for stos_group in block_node.StosGroups
+                for t in stos_group.TransformsForMapping(mapped, control)
+                if (name := t.attrib.get('MappedChannelName'))}
+    if channels:
+        return channels
+    section = block_node.GetSection(mapped)
+    if section is None:
+        return set()
+    return {channel.Name.casefold() for channel in section.Channels if channel.Name}
+
+
+def _remove_rows_of_dropped_sections(output_map: StosMapNode, input_map: StosMapNode, input_group: StosGroupNode,
+                                     block_node: BlockNode, logger: logging.Logger) -> bool:
     """Remove ``output_map`` rows whose mapped section is no longer mapped in ``input_map``.
 
-    A row whose pair has a locked transform in any StosGroup stays, with a warning. Returns True when a row was
-    removed.
+    Only sections this registration considers are removed: ``input_group`` registers some channels (TEM for
+    TEMAlign, which aligns with ``-Channels TEM``), and a row whose mapped section has none of them (a CMP section
+    added with AddToStosMap) stays, with one INFO line. The mapped section's channels come from its pair's
+    transforms, or from the section when no StosGroup has one. A row whose pair has a locked transform in any
+    StosGroup stays, with a warning. Returns True when a row was removed.
     """
     still_mapped = set(input_map.MappedToControls())
     dropped = sorted((mapped, mapping.Control) for mapping in output_map.Mappings if mapping.Control is not None
                      for mapped in mapping.Mapped if mapped not in still_mapped)
+    if not dropped:
+        return False
+
+    registered = _registered_channels(input_group)
     removed: list[str] = []
+    outside: list[str] = []
     for mapped, control in dropped:
+        if registered:
+            mapped_channels = _mapped_channels_of_pair(block_node, mapped, control)
+            if mapped_channels and not (mapped_channels & registered.keys()):
+                outside.append(f"section {mapped} has no {'/'.join(sorted(registered.values()))} channel "
+                               f"({mapped} -> {control})")
+                continue
         if _pair_has_locked_transform(block_node, mapped, control):
             logger.warning("Keeping %s row %d -> %d although section %d is no longer mapped in %s: its transform "
                            "is locked", output_map.Name, mapped, control, mapped, input_map.Name)
             continue
         output_map.RemoveMapping(control=control, mapped=mapped)
         removed.append(f"{mapped} -> {control}")
+
+    if outside:
+        logger.info("Kept %d %s row(s) not in %s: %s; not part of this registration", len(outside), output_map.Name,
+                    input_map.Name, '; '.join(outside))
 
     if removed:
         message = (f"Removed {len(removed)} {output_map.Name} row(s) whose mapped section is no longer mapped in "

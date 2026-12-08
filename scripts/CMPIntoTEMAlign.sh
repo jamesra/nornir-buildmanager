@@ -5,8 +5,10 @@
 # TEMAlign builds the volume from Grid16 and SliceToVolume chains the pairs in FinalStosMap, so each CMP section's
 # .stos is added to the CMP16 group (copied into Grid16) and its pair is added to FinalStosMap. The rest is
 # TEMAlign's chain from SliceToVolume, so the CMP sections are composed as the TEM sections are.
-# TEMAlign's SelectBestRegistrationChain rewrites FinalStosMap without the CMP pairs: run AddToStosMap and this
-# script again after every TEMAlign.
+# TEMAlign registers only TEM sections and keeps the CMP pairs in FinalStosMap (its RefineSectionAlignment warns
+# "No transform found" for them). Run this script again from CopyStosGroup after every TEMAlign
+# (-start-at CopyStosGroup), so the CMP sections are composed onto the new TEM transforms; AddStos and
+# AddToStosMap need not be repeated.
 #
 # Run it in two parts, adding the .stos files and pairs in between:
 #   ./CMPIntoTEMAlign.sh /storage4/MyVolume -stop-after CreateStosGroup

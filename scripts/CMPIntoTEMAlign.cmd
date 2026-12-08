@@ -1,8 +1,9 @@
 REM Usage: CMPIntoTEMAlign.cmd <volume folder>, after TEMAlign has aligned the TEM sections.
 REM TEMAlign builds the volume from Grid16 and SliceToVolume chains the pairs in FinalStosMap, so each CMP
 REM section's .stos is added at downsample 16 and its pair is added to FinalStosMap.
-REM TEMAlign's SelectBestRegistrationChain rewrites FinalStosMap without the CMP pairs: run this script again
-REM after every TEMAlign.
+REM TEMAlign registers only TEM sections and keeps the CMP pairs in FinalStosMap (its RefineSectionAlignment
+REM warns "No transform found" for them). Run this script's steps from CopyStosGroup again after every TEMAlign,
+REM so the CMP sections are composed onto the new TEM transforms; AddStos and AddToStosMap need not be repeated.
 
 title Create CMP Slice-to-slice alignment Group
 nornir-build %1 CreateStosGroup -StosGroup CMP -Downsample 16

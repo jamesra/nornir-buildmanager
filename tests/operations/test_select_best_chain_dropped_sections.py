@@ -2,7 +2,8 @@
 
 Docs RC (2026-12-06, prod-1.7.35 tutorial capture): a section dropped from PotentialRegistrationChain kept its
 FinalStosMap row, so SliceToVolume later stopped with "no transform in Grid16" for a pair nothing registers any more.
-A row whose pair has a locked transform stays, with a warning.
+A row whose pair has a locked transform stays, with a warning. A row whose mapped section has no channel the input
+StosGroup registers (a CMP section in a TEMAlign volume) stays too.
 """
 from __future__ import annotations
 
@@ -15,6 +16,11 @@ import pytest
 from nornir_buildmanager import build
 from nornir_buildmanager.volumemanager import (
     BlockNode,
+    ChannelNode,
+    FilterNode,
+    SectionNode,
+    StosGroupNode,
+    TransformNode,
     VolumeManager,
     XContainerElementWrapper,
 )
@@ -92,6 +98,55 @@ def test_locked_row_of_a_dropped_section_stays_with_a_warning(tmp_path, caplog) 
     warned = [r for r in caplog.records if r.levelno == logging.WARNING and '698' in r.getMessage()
               and 'locked' in r.getMessage().lower()]
     assert warned, "a WARNING must say the locked 698 -> 697 row was kept"
+
+
+CMP_SECTION = 699
+
+
+def _add_cmp_section(volume_dir: str, with_transform: bool) -> None:
+    """Add CMP section 699 (only a Glycine channel) and its FinalStosMap row 699 -> 698, as AddToStosMap does.
+
+    With ``with_transform`` the pair also has a Glycine-onto-TEM transform in StosGroup CMP16, as AddStos makes it.
+    """
+    volume = VolumeManager.Load(volume_dir)
+    block = volume.find("Block[@Name='TEM']")
+    _, section = block.UpdateOrAddChildByAttrib(SectionNode.Create(CMP_SECTION), 'Number')
+    _, channel = section.UpdateOrAddChildByAttrib(ChannelNode.Create('Glycine'), 'Name')
+    channel.UpdateOrAddChildByAttrib(FilterNode.Create('ShadingCorrected'), 'Name')
+    if with_transform:
+        _, group = block.GetOrCreateStosGroup('CMP16', 16)
+        _, mapping = group.GetOrCreateSectionMapping(CMP_SECTION)
+        path = StosGroupNode.GenerateStosFilenameFromParts(CMP_SECTION, 698, 'TEM', 'Leveled', 'Glycine',
+                                                           'ShadingCorrected')
+        node = TransformNode.Create('698', 'Grid', path, {
+            'ControlSectionNumber': '698', 'MappedSectionNumber': str(CMP_SECTION),
+            'ControlChannelName': 'TEM', 'ControlFilterName': 'Leveled',
+            'MappedChannelName': 'Glycine', 'MappedFilterName': 'ShadingCorrected'})
+        mapping.append(node)
+        os.makedirs(os.path.dirname(node.FullPath), exist_ok=True)
+        with open(node.FullPath, 'w') as f:
+            f.write(_fixture.STOS_TEXT)
+    block.find("StosMap[@Name='FinalStosMap']").AddMapping(698, CMP_SECTION)
+    VolumeManager.Save(volume)
+
+
+@pytest.mark.parametrize('with_transform', [True, False], ids=['transform', 'section-channels'])
+def test_row_of_a_cmp_section_survives_reselecting_the_chain(tmp_path, caplog, with_transform: bool) -> None:
+    """TEMAlign registers TEM only; a CMP section is never in PotentialRegistrationChain, and its row stays
+    (James, review q001233). The dropped TEM section 698 is still removed."""
+    volume_dir = _make_volume(str(tmp_path))
+    _add_cmp_section(volume_dir, with_transform)
+
+    with caplog.at_level(logging.INFO):
+        _select_best(volume_dir)
+
+    assert _final_mappings(volume_dir) == {695: {696}, 696: {697}, 698: {CMP_SECTION}}
+    kept = [r for r in caplog.records if r.levelno == logging.INFO and f'section {CMP_SECTION} has no TEM channel'
+            in r.getMessage() and 'not part of this registration' in r.getMessage()]
+    assert len(kept) == 1, "one INFO line must name the kept CMP row"
+    removed = [r for r in caplog.records if r.levelno == logging.INFO and 'Removed' in r.getMessage()
+               and '698 -> 697' in r.getMessage()]
+    assert removed, "the dropped TEM section's row must still be removed"
 
 
 @pytest.mark.parametrize('rerun', [1, 2])
