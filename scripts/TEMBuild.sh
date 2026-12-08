@@ -23,5 +23,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_nornir_tem_common.sh
 source "$SCRIPT_DIR/_nornir_tem_common.sh"
+preprocess_script_args "$@"
+set -- ${TEM_ARGS[@]+"${TEM_ARGS[@]}"}
 
 exec bash "$(tem_script "$SCRIPT_DIR" TEMBuildQuantized)" "$@"

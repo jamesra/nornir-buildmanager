@@ -28,6 +28,8 @@ set -euo pipefail
 
 # shellcheck source=_nornir_tem_common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_nornir_tem_common.sh"
+preprocess_script_args "$@"
+set -- ${TEM_ARGS[@]+"${TEM_ARGS[@]}"}
 
 # First argument is the volume folder unless it is an option; the rest are global
 # nornir-build options (e.g. -start-at 2 -stop-after 9).

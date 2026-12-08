@@ -1,6 +1,40 @@
 #!/usr/bin/env bash
 # Shared helpers for TEM*.sh pipeline wrappers. Sourced by entry scripts; not for direct invocation.
 
+# print_script_usage SCRIPT: print SCRIPT's leading comment block (after the #! line, up to the first line that is
+# not a comment) without the '#', then the options every script shares.
+print_script_usage() {
+  awk 'NR == 1 && /^#!/ { next } { sub(/\r$/, "") } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$1"
+  cat <<'EOF'
+
+Every script also accepts:
+  -h, --help                  print this text and exit; nothing is run
+  -computational-library      same as -computational_library
+nornir-build's own options: nornir-build --help; one stage's flags: nornir-build help <Pipeline>.
+EOF
+}
+
+# preprocess_script_args ARGS...: with -h or --help anywhere in ARGS, print the calling script's usage and exit 0.
+# Otherwise set TEM_ARGS to ARGS with flag aliases replaced (-computational-library -> -computational_library, James,
+# q001276). Call it before any argument is validated, then: set -- ${TEM_ARGS[@]+"${TEM_ARGS[@]}"}
+# A -h meant for nornir-build is not passed on (James, q001275); run nornir-build --help for that.
+preprocess_script_args() {
+  local arg
+  for arg in "$@"; do
+    if [[ "$arg" == "-h" || "$arg" == "--help" ]]; then
+      print_script_usage "${BASH_SOURCE[1]}"
+      exit 0
+    fi
+  done
+  TEM_ARGS=()
+  for arg in "$@"; do
+    case "$arg" in
+      -computational-library) TEM_ARGS+=(-computational_library) ;;
+      *) TEM_ARGS+=("$arg") ;;
+    esac
+  done
+}
+
 prompt_path() {
   local label="$1"
   local default="${2:-}"

@@ -27,6 +27,8 @@ set -euo pipefail
 
 # shellcheck source=_nornir_tem_common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_nornir_tem_common.sh"
+preprocess_script_args "$@"
+set -- ${TEM_ARGS[@]+"${TEM_ARGS[@]}"}
 
 # The first three arguments are the volume folder, PMG folder and pixel size unless they are options; the rest are
 # global nornir-build options.

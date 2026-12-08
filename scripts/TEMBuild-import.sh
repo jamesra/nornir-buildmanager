@@ -27,6 +27,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_nornir_tem_common.sh
 source "$SCRIPT_DIR/_nornir_tem_common.sh"
+preprocess_script_args "$@"
+set -- ${TEM_ARGS[@]+"${TEM_ARGS[@]}"}
 
 # First two arguments are the volume and import (capture) folders unless they are options;
 # the rest are passed to TEMBuild.sh (e.g. -start-at Mosaic).
