@@ -1579,7 +1579,7 @@
     </Pipeline>
 
     <Pipeline Name="ListDamagedSections"
-              Help="Print a list of all damaged sections.  Damaged sections are never used as control sections when chaining slice-to-slice transforms together to build slice-to-volume transforms">
+              Help="Print the block's leaf (damaged) sections.  Leaf sections (the block's NonStosSectionNumbers, listed as damaged) are never used as control sections when chaining slice-to-slice transforms together to build slice-to-volume transforms">
         <Arguments>
             <Argument flag="-Block" default="*" dest="BlockRegEx" type="str"
                       help="Regular expression describing blocks to include, * processes all blocks"
@@ -1593,7 +1593,7 @@
     </Pipeline>
 
     <Pipeline Name="MarkSectionsDamaged"
-              Help="Mark sections as damaged.  Damaged sections are never used as control sections when chaining slice-to-slice transforms together to build slice-to-volume transforms">
+              Help="Mark sections as damaged.  Leaf sections (the block's NonStosSectionNumbers, listed as damaged) are never used as control sections when chaining slice-to-slice transforms together to build slice-to-volume transforms">
         <Arguments>
             <Argument flag="-Block" default="*" dest="BlockRegEx" type="str"
                       help="Regular expression describing blocks to include, * processes all blocks"
@@ -1610,7 +1610,7 @@
     </Pipeline>
 
     <Pipeline Name="MarkSectionsUndamaged"
-              Help="Remove sections from the damaged list.  Damaged sections are never used as control sections when chaining slice-to-slice transforms together to build slice-to-volume transforms">
+              Help="Remove sections from the damaged list.  Leaf sections (the block's NonStosSectionNumbers, listed as damaged) are never used as control sections when chaining slice-to-slice transforms together to build slice-to-volume transforms">
         <Arguments>
             <Argument flag="-Block" default="*" dest="BlockRegEx" type="str"
                       help="Regular expression describing blocks to include, * processes all blocks"
