@@ -13,7 +13,7 @@
     <Pipeline Name="ImportIDoc" Help="Import SerialEM IDOC into a volume." Description="Imports SerialEM IDOC metadata and tile images into VolumeData.xml sections/channels. Use this as the normal first step for IDOC datasets before prune/mosaic alignment." Epilog="Example: nornir-build ImportIDoc /data/volume /data/idoc -Sections 1-10  (legacy contrast-stretched tiles: add -NoCrush -CameraBpp 14)">
         <Arguments>
             <Argument flag="ImportDir"
-                      help="Directory to import from.  The .idoc files in subdirectories should be named with the desired section number after import. i.e. 0005.idoc to import the file as section #5."/>
+                      help="Directory to import from: one subfolder per section, named with the section number (0005 or 0005_Name; Name becomes the section name).  Every .idoc in a section's subfolder is imported into that section; the .idoc file name does not matter.  A version letter after the number (0005b) marks a recapture and the highest version is imported.  ImportDir may also be a single section's folder."/>
             <Argument flag="-ext" dest="extension" default="*.idoc"
                       help="Extension of idoc files, default is idoc"/>
             <Argument flag="-Min" dest="MinValue" type="float"
@@ -53,7 +53,7 @@
     <Pipeline Name="ImportPMG" Help="Import PMG file into a volume" Description="Imports PMG files named with section/channel metadata into a volume. Use -Scale to provide nanometers-per-pixel for downstream geometry and reporting." Epilog="Example: nornir-build ImportPMG /data/volume /data/pmg -Scale 4.0">
         <Arguments>
             <Argument flag="ImportDir"
-                      help="Directory to import from.  The PMG file should follow this format: Slide#_Block#_Section#_Initials_Mag_Spot_Probe.  However only Section and Probe are used as the section number and channel name respectively.  The rest is stored as meta-data."/>
+                      help="Directory to import from.  Every .pmg file under it, in any subfolder, is imported, with its tile images in the same folder.  The PMG file name should follow this format: Slide#_Block_Section#_Initials_Mag_Spot#_Probe.  Section and Probe are used as the section number and channel name respectively (without a Section field, Spot is the section number).  The rest is stored as meta-data; folder names do not matter."/>
             <Argument flag="-Scale" type="float" dest="scaleValueInNm"
                       help="Pixel size in nanometers" required="True"/>
             <Argument flag="-ext" dest="extension" default="pmg"
@@ -68,7 +68,7 @@
     <Pipeline Name="ImportMRC" Help="Import SerialEM MRC files into a volume.">
         <Arguments>
             <Argument flag="ImportDir"
-                      help="Directory to import from.  The .mrc files in subdirectories should be named with the desired section number after import. i.e. 0005.mrc to import the file as section #5."/>
+                      help="Directory to import from.  Every .mrc file under it, in any subfolder, is imported.  The section number comes from the .mrc file name (0005.mrc is section 5); folder names do not matter.  When two files give the same section number, the highest version letter (0005b.mrc) wins, then the newer file."/>
             <Argument flag="-ext" dest="extension" default="mrc"
                       help="Extension of mrc files, default is mrc"/>
             <Argument flag="-Min" dest="MinValue" type="float"
@@ -123,7 +123,7 @@
 
     <Pipeline Name="ImportDM4" Help="Import Digital Micrograph 4" Description="Imports DM4 tile datasets into channels/sections and records overlap metadata for mosaic registration." Epilog="Example: nornir-build ImportDM4 /data/volume /data/dm4 -Sections 1-20 -overlap 10,20">
         <Arguments>
-            <Argument flag="ImportDir" help="Directory to import from"/>
+            <Argument flag="ImportDir" help="Directory to import from.  Every .dm4 file under it, in any subfolder, is imported.  Each file is one tile, named (name)_(tile)_(anything)_(section): the last '_' part is the section number and the third from last the tile number (Glumi1_3VBSED_stack_00_slice_0476.dm4 is section 476, tile 0); folder names do not matter."/>
             <Argument flag="-ext" dest="extension" default="dm4"
                       help="Extension of digital micrograph version 4 files, default is dm4"/>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"

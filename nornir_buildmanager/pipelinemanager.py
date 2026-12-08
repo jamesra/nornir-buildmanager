@@ -713,7 +713,9 @@ class PipelineManager:
         """Run all of the child pipeline elements on the volume element"""
 
         if PipelineNode.tag != "Iterate" or _should_log_pipeline_progress(ArgSet):
-            PipelineManager.logger.info(PipelineManager.ToElementString(PipelineNode))
+            # The <Pipeline> start tag carries every Help/Description attribute: DEBUG, not INFO (Docs RC, 1.7.41).
+            level = logging.DEBUG if PipelineNode.tag == "Pipeline" else logging.INFO
+            PipelineManager.logger.log(level, PipelineManager.ToElementString(PipelineNode))
 
         PipelinesRun = 0
         try:
