@@ -22,7 +22,7 @@ import typing
 from enum import Enum
 from xml.parsers.expat import ExpatError
 
-from nornir_buildmanager.exceptions import MissingMaskError, NornirUserException
+from nornir_buildmanager.exceptions import AllBrutePosesAmbiguousError, MissingMaskError, NornirUserException
 import nornir_buildmanager.no_delete as _no_delete_mod
 from nornir_buildmanager.metadatautils import *
 import nornir_buildmanager.operations.helpers.mosaicvolume as mosaicvolume
@@ -1126,6 +1126,9 @@ def finish_filter_to_filter_brute_registration(
     job = prepared.job
     if job is not None and job.staging_path is not None:
         os.replace(job.staging_path, stosNode.FullPath)
+    # The caller records the new pose's angle and weight; a manual copy has none.
+    stosNode.BruteAngle = None
+    stosNode.BruteWeight = None
 
     # Load and save the stos file to ensure the transform doesn't have the original Ir-Tools floating point string representation which
     # have identical values but different checksums from the Python stos file objects %g representation
@@ -1527,6 +1530,8 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
         collections.deque()
     failures: list[tuple[str, BaseException]] = []
     ambiguous: list[str] = []
+    # (pair, angle, weight) of every pair whose .stos feeds the next stage: computed, manual or already current.
+    chosen: list[tuple[str, float | None, float | None]] = []
     skipped: list[str] = []  # prepare logged why: an input image could not be made
     prepared_count = 0
     pending = iter(pair_tasks)
@@ -1564,10 +1569,13 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
                         skipped.append(OutputFile)
                         continue
                     if prepared.action == BrutePairAction.CURRENT:
+                        chosen.append((_brute_pair_name(task.control_filter, task.mapped_filter),
+                                       prepared.stos_node.BruteAngle, prepared.stos_node.BruteWeight))
                         continue
                     unsaved = True
                     if prepared.job is None:
                         _publish(task, prepared)
+                        chosen.append((_brute_pair_name(task.control_filter, task.mapped_filter), None, None))
                         continue
                     _discard_staging(prepared)
                     try:
@@ -1611,6 +1619,10 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
                         result.describe(), result.elapsed_seconds, result.pid, gpu_pool,
                         prepared.job.target_mask_path if prepared.job is not None else None,
                         prepared.job.source_mask_path if prepared.job is not None else None)
+            # Recorded so a rerun that keeps this .stos as current still knows its pose (q001269).
+            prepared.stos_node.BruteAngle = result.angle
+            prepared.stos_node.BruteWeight = result.weight
+            chosen.append((_brute_pair_name(task.control_filter, task.mapped_filter), result.angle, result.weight))
             if result.ambiguous:
                 ambiguous.append(result.pair_name)
                 Logger.warning("StosBrute %s: ambiguous pose (weight %.2f < %.1f); it may differ between "
@@ -1655,6 +1667,39 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
 
     if skipped_message is not None and len(skipped) == prepared_count:
         raise NornirUserException(skipped_message)
+
+    _raise_if_every_pose_ambiguous(stos_group_node, chosen, Logger)
+
+
+def _is_ambiguous_weight(weight: float | None) -> bool:
+    """True when a recorded StosBrute weight is below :data:`stos_brute_pairs.STOS_BRUTE_AMBIGUOUS_WEIGHT`."""
+    return weight is not None and weight < stos_brute_pairs.STOS_BRUTE_AMBIGUOUS_WEIGHT
+
+
+def _raise_if_every_pose_ambiguous(stos_group_node: StosGroupNode,
+                                   chosen: list[tuple[str, float | None, float | None]],
+                                   Logger: logging.Logger) -> None:
+    """Stop the run when every chosen pair's pose is ambiguous (James, q001269).
+
+    ``chosen`` lists (pair, angle, weight) for every pair whose .stos feeds the next stage, including pairs kept as
+    current (their weight is recorded on the transform node). A manual pair, or one registered before weights were
+    recorded, has no weight and counts as unambiguous. One unambiguous pair keeps today's behaviour: per-pair
+    warnings only. The .stos files are already written and saved, so Manual fixes can follow.
+    """
+    if not chosen or not all(_is_ambiguous_weight(weight) for _name, _angle, weight in chosen):
+        return
+    threshold = stos_brute_pairs.STOS_BRUTE_AMBIGUOUS_WEIGHT
+    lines = [f"  {name}: angle {angle:.2f} deg, weight {weight:.2f}" if angle is not None else
+             f"  {name}: weight {weight:.2f}" for name, angle, weight in chosen]
+    manual_folder = os.path.join(stos_group_node.FullPath, 'Manual')
+    message = (f"StosBrute {stos_group_node.Name}: every one of the {len(chosen)} pair(s) has an ambiguous pose "
+               f"(weight < {threshold:g}), so the poses are likely wrong and later stages would refine from them:\n"
+               + "\n".join(lines) +
+               f"\nThe .stos files are written. Place a Manual .stos for these pairs in {manual_folder}, or rerun "
+               f"AlignSections with other brute settings (-Method, -AngleRange, -Downsample).")
+    Logger.error("%s", message)
+    prettyoutput.LogErr(message)
+    raise AllBrutePosesAmbiguousError(message, chosen)
 
 
 def GetImage(block_node: BlockNode, SectionNumber: int, Channel: str, Filter: str, Downsample: int) \

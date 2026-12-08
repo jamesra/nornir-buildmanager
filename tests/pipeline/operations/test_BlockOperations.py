@@ -82,12 +82,18 @@ class SliceToSliceRegistrationBruteOnlyTest(test_sectionimage.ImportLMImages):
 
         Such a pair registers with a full-frame mask (James, 2026-11-20, "142: B"): the brute
         runs and its .stos names no masks.
+
+        Both pairs of this small LM volume register with ambiguous poses (weights 2.24 and 2.77 on 2026-12-08), so
+        the run stops after writing them (James, q001269) and records each pose on its transform.
         """
         buildArgs = [self.TestOutputPath, '-debug', 'AlignSections', \
                      '-Downsample', '16', \
                      '-Center', '5', \
                      '-Channels', 'LeveledShading.*']
-        VolumeObj = self.RunBuild(buildArgs)
+        with self.assertRaises(nornir_buildmanager.exceptions.AllBrutePosesAmbiguousError) as err:
+            self.RunBuild(buildArgs)
+        self.assertEqual(len(err.exception.pairs), 2, str(err.exception))
+        VolumeObj = self.LoadVolume()
 
         StosMapNode = VolumeObj.find("Block/StosMap")
         self.assertIsNotNone(StosMapNode, "Stos pipeline did not complete")
@@ -95,8 +101,11 @@ class SliceToSliceRegistrationBruteOnlyTest(test_sectionimage.ImportLMImages):
         StosGroupNode = VolumeObj.find("Block/StosGroup")
         self.assertIsNotNone(StosGroupNode, "Stos pipeline did not complete")
 
-        stos_paths = [t.FullPath for t in StosGroupNode.findall('SectionMappings/Transform')]
+        transforms = list(StosGroupNode.findall('SectionMappings/Transform'))
+        stos_paths = [t.FullPath for t in transforms]
         self.assertTrue(stos_paths, "AlignSections registered no pairs")
+        for transform in transforms:
+            self.assertIsNotNone(transform.BruteWeight, f"{transform.FullPath}: pose weight not recorded")
         for path in stos_paths:
             self.assertFalse(StosFile.Load(path).HasMasks, f"{path}: an LM pair has no Assemble mask to name")
 

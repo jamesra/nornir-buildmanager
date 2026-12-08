@@ -71,7 +71,8 @@ def _run(prepared: list, logger: logging.Logger) -> list:
 
 def test_skipped_pairs_are_counted_in_the_summary() -> None:
     logger = mock.Mock(spec=logging.Logger)
-    current = block_mod.BrutePairPrepared(stos_node=mock.Mock(), action=block_mod.BrutePairAction.CURRENT)
+    current = block_mod.BrutePairPrepared(stos_node=mock.Mock(BruteAngle=None, BruteWeight=None),
+                                          action=block_mod.BrutePairAction.CURRENT)
 
     _run([None, current, None], logger)
 

@@ -122,6 +122,34 @@ class TransformNode(MosaicBaseNode, InputTransformHandler, ITransform):
             self.attrib['PairZNCC'] = f'{value:g}'
 
     @property
+    def BruteAngle(self) -> float | None:
+        """Angle in degrees of the pose StosBrute computed for this transform; None for manual or older ones."""
+        value = self.attrib.get('BruteAngle', None)
+        return float(value) if value is not None else None
+
+    @BruteAngle.setter
+    def BruteAngle(self, value: float | None):
+        if value is None:
+            if 'BruteAngle' in self.attrib:
+                del self.attrib['BruteAngle']
+        else:
+            self.attrib['BruteAngle'] = f'{value:.2f}'
+
+    @property
+    def BruteWeight(self) -> float | None:
+        """Weight of the pose StosBrute computed for this transform; None for manual or older ones."""
+        value = self.attrib.get('BruteWeight', None)
+        return float(value) if value is not None else None
+
+    @BruteWeight.setter
+    def BruteWeight(self, value: float | None):
+        if value is None:
+            if 'BruteWeight' in self.attrib:
+                del self.attrib['BruteWeight']
+        else:
+            self.attrib['BruteWeight'] = f'{value:.3f}'
+
+    @property
     def min_blend(self) -> float | None:
         """Floor weight toward rigid linear blend used to create this transform."""
         value = self.attrib.get('min_blend', None)

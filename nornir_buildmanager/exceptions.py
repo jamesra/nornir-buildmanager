@@ -46,6 +46,20 @@ class MissingMaskError(NornirUserException):
     """
 
 
+class AllBrutePosesAmbiguousError(NornirUserException):
+    """Every pair a StosBrute run chose has an ambiguous pose (weight below the threshold).
+
+    The pairs are written first so Manual fixes can follow; the run stops so a TEMAlign chain does not refine
+    from poses that are all likely wrong (James, q001269). ``pairs`` holds (pair, angle, weight) per pair.
+    """
+
+    pairs: list[tuple[str, float | None, float | None]]
+
+    def __init__(self, message: str, pairs: list[tuple[str, float | None, float | None]]) -> None:
+        super().__init__(message)
+        self.pairs = list(pairs)
+
+
 class UnreadableLinkedMetadataError(NornirUserException):
     """A lookup reached a linked container whose VolumeData.xml is missing or cannot be parsed.
 
