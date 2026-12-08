@@ -677,21 +677,38 @@ class PipelineManager:
         output_path = os.path.join(self._VolumePath, "StageTimings.json")
         existing: list[dict] = []
         if os.path.exists(output_path):
+            unusable = None
             try:
                 with open(output_path, "r", encoding="utf-8") as input_file:
                     loaded = json.load(input_file)
                 if isinstance(loaded, list):
                     existing = loaded
                 else:
-                    PipelineManager.logger.warning(
-                        "StageTimings.json is not a list; starting a fresh timing log at %s",
-                        output_path)
-            except (OSError, UnicodeError, json.JSONDecodeError) as e:
+                    unusable = "it is not a list"
+            except (UnicodeError, json.JSONDecodeError) as e:
                 # Called from Execute's finally; a truncated file from a killed run
                 # must not mask the original exception (#139).
+                unusable = str(e)
+            except OSError as e:
+                # The file may be fine and the share only busy (EMFILE on CIFS overwrote RC2-v2's 1070-run history,
+                # 2026-12-08): never replace a log that could not be read. This run's record is dropped.
                 PipelineManager.logger.warning(
-                    "Ignoring unreadable StageTimings.json at %s (%s); starting a fresh timing log",
+                    "Could not read StageTimings.json at %s (%s); this run's timings are not recorded",
                     output_path, e)
+                return
+            if unusable is not None:
+                # Keep the unusable log beside the new one rather than writing over it.
+                aside_path = f"{output_path}.unreadable-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+                try:
+                    os.replace(output_path, aside_path)
+                except OSError as e:
+                    PipelineManager.logger.warning(
+                        "StageTimings.json at %s is unusable (%s) and could not be set aside (%s); "
+                        "this run's timings are not recorded", output_path, unusable, e)
+                    return
+                PipelineManager.logger.warning(
+                    "StageTimings.json at %s is unusable (%s); kept as %s, starting a fresh timing log",
+                    output_path, unusable, aside_path)
 
         existing.append(record)
 

@@ -131,6 +131,31 @@ class TestStageTimings(unittest.TestCase):
                 records = json.load(input_file)
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0]['pipeline'], 'TestPipeline')
+            aside = [n for n in os.listdir(temp_dir) if n.startswith('StageTimings.json.unreadable-')]
+            self.assertEqual(len(aside), 1, "the unparseable log is kept beside the new one")
+            with open(os.path.join(temp_dir, aside[0]), 'r', encoding='utf-8') as f:
+                self.assertEqual(f.read(), '[{"pipeline":')
+
+    def test_write_stage_timings_read_error_leaves_log_alone(self):
+        """An OSError reading the log (EMFILE on CIFS, RC2-v2 2026-12-08) skips this run's record, never overwrites."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            self._manager(temp_dir)._WriteStageTimings()
+            output_path = os.path.join(temp_dir, 'StageTimings.json')
+            with open(output_path, 'rb') as f:
+                before = f.read()
+            real_open = open
+
+            def failing_open(path, *args, **kwargs):
+                if os.fspath(path) == output_path and (args[:1] or [kwargs.get('mode', 'r')])[0].startswith('r'):
+                    raise OSError(24, 'Too many open files')
+                return real_open(path, *args, **kwargs)
+
+            with mock.patch('builtins.open', side_effect=failing_open):
+                self._manager(temp_dir)._WriteStageTimings()
+
+            self.assertEqual(os.listdir(temp_dir), ['StageTimings.json'])
+            with open(output_path, 'rb') as f:
+                self.assertEqual(f.read(), before)
 
     def _manager(self, temp_dir: str) -> pm.PipelineManager:
         """A manager with one timed stage, writing into ``temp_dir``."""
