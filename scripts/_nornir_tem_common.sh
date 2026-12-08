@@ -90,3 +90,25 @@ tem_script() {
     printf '%s\n' "$dir/$name"
   fi
 }
+
+# is_capture_dir DIR: true when DIR holds SerialEM capture files (.idoc or .mrc) within two folder levels.
+is_capture_dir() {
+  [[ -d "$1" ]] && [[ -n "$(find "$1" -maxdepth 2 -type f \( -iname '*.idoc' -o -iname '*.mrc' \) -print -quit 2>/dev/null)" ]]
+}
+
+# volume_then_capture FIRST SECOND: set VOLUME_DIR and IMPORT_DIR from the scripts' positional folders.
+# The order is <volume> <capture>, as nornir-build takes them (James, q001254). The old <capture> <volume>
+# order is still accepted when the folders show it: the first holds .idoc/.mrc files, or the second already
+# holds VolumeData.xml. Then a one-line deprecation note is printed and the two are swapped.
+volume_then_capture() {
+  local first="$1" second="$2"
+  if [[ -n "$first" && -n "$second" ]] && { is_capture_dir "$first" || [[ -f "$second/VolumeData.xml" ]]; } \
+      && ! [[ -f "$first/VolumeData.xml" ]]; then
+    echo "note: <capture> <volume> order is deprecated; use <volume> <capture> (as nornir-build). Using volume $second, capture $first." >&2
+    VOLUME_DIR="$second"
+    IMPORT_DIR="$first"
+  else
+    VOLUME_DIR="${first:-$VOLUME_DIR}"
+    IMPORT_DIR="${second:-$IMPORT_DIR}"
+  fi
+}

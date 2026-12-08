@@ -5,16 +5,16 @@
 # with TEMBuild.sh. Sections imported with -NoCrush (Raw8) need TEMBuildLegacy.sh instead.
 #
 # Prompts for:
-#   1) Import folder containing SerialEM .idoc trees
-#   2) Output folder for the new volume (VolumeData.xml root)
+#   1) Output folder for the new volume (VolumeData.xml root)
+#   2) Import folder containing SerialEM .idoc trees
 #
 # Usage:
 #   ./TEMBuild-import.sh
-#   ./TEMBuild-import.sh /data/idoc /storage4/MyVolume
+#   ./TEMBuild-import.sh /storage4/MyVolume /data/idoc
 #   IMPORT_DIR=/data/idoc VOLUME_DIR=/storage4/MyVolume ./TEMBuild-import.sh
-#   ./TEMBuild-import.sh /data/idoc /storage4/MyVolume -start-at Mosaic
+#   ./TEMBuild-import.sh /storage4/MyVolume /data/idoc -start-at Mosaic
 #
-# Arguments after the import and volume folders are passed to TEMBuild.sh (not to the import) as nornir-build
+# Arguments after the volume and import folders are passed to TEMBuild.sh (not to the import) as nornir-build
 # global options, e.g. -start-at / -stop-after; see TEMBuild.sh.
 #
 # Environment (optional overrides):
@@ -28,24 +28,27 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_nornir_tem_common.sh
 source "$SCRIPT_DIR/_nornir_tem_common.sh"
 
-# First two arguments are the import and volume folders unless they are options;
+# First two arguments are the volume and import (capture) folders unless they are options;
 # the rest are passed to TEMBuild.sh (e.g. -start-at Mosaic).
 IMPORT_DIR="${IMPORT_DIR:-}"
 VOLUME_DIR="${VOLUME_DIR:-}"
+FIRST_DIR=""
+SECOND_DIR=""
 if [[ $# -gt 0 && "$1" != -* ]]; then
-  IMPORT_DIR="${1:-$IMPORT_DIR}"
+  FIRST_DIR="$1"
   shift
 fi
 if [[ $# -gt 0 && "$1" != -* ]]; then
-  VOLUME_DIR="${1:-$VOLUME_DIR}"
+  SECOND_DIR="$1"
   shift
 fi
+volume_then_capture "$FIRST_DIR" "$SECOND_DIR"
 
-if [[ -z "$IMPORT_DIR" ]]; then
-  IMPORT_DIR="$(prompt_path "Import folder (SerialEM .idoc root)")"
-fi
 if [[ -z "$VOLUME_DIR" ]]; then
   VOLUME_DIR="$(prompt_path "Output volume folder")"
+fi
+if [[ -z "$IMPORT_DIR" ]]; then
+  IMPORT_DIR="$(prompt_path "Import folder (SerialEM .idoc root)")"
 fi
 
 if [[ -z "$IMPORT_DIR" || -z "$VOLUME_DIR" ]]; then

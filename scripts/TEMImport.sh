@@ -4,17 +4,17 @@
 # Import SerialEM .idoc trees into a volume (ImportIDoc only).
 #
 # Prompts for:
-#   1) Import folder containing SerialEM .idoc trees
-#   2) Output folder for the new volume (VolumeData.xml root)
+#   1) Output folder for the new volume (VolumeData.xml root)
+#   2) Import folder containing SerialEM .idoc trees
 #
 # Usage:
 #   ./TEMImport.sh
-#   ./TEMImport.sh /data/idoc /storage4/MyVolume
+#   ./TEMImport.sh /storage4/MyVolume /data/idoc
 #   IMPORT_DIR=/data/idoc VOLUME_DIR=/storage4/MyVolume ./TEMImport.sh
-#   ./TEMImport.sh /data/idoc /storage4/MyVolume -no-delete
-#   ./TEMImport.sh /data/idoc /storage4/MyVolume -NoCrush -CameraBpp 14 -Sections 1-10
+#   ./TEMImport.sh /storage4/MyVolume /data/idoc -no-delete
+#   ./TEMImport.sh /storage4/MyVolume /data/idoc -NoCrush -CameraBpp 14 -Sections 1-10
 #
-# Arguments after the import and volume folders: nornir-build global options (-debug, -verbose,
+# Arguments after the volume and import folders: nornir-build global options (-debug, -verbose,
 # -lowpriority/-lp, -no-delete, -computational_library, -start-at, -stop-after) go to nornir-build;
 # everything else (-NoCrush, -CrushK, -CameraBpp, -Sections, ...) goes to ImportIDoc.
 #
@@ -28,24 +28,27 @@ set -euo pipefail
 # shellcheck source=_nornir_tem_common.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_nornir_tem_common.sh"
 
-# First two arguments are the import and volume folders unless they are options;
+# First two arguments are the volume and import (capture) folders unless they are options;
 # the rest are split below into nornir-build global options and ImportIDoc options.
 IMPORT_DIR="${IMPORT_DIR:-}"
 VOLUME_DIR="${VOLUME_DIR:-}"
+FIRST_DIR=""
+SECOND_DIR=""
 if [[ $# -gt 0 && "$1" != -* ]]; then
-  IMPORT_DIR="${1:-$IMPORT_DIR}"
+  FIRST_DIR="$1"
   shift
 fi
 if [[ $# -gt 0 && "$1" != -* ]]; then
-  VOLUME_DIR="${1:-$VOLUME_DIR}"
+  SECOND_DIR="$1"
   shift
 fi
+volume_then_capture "$FIRST_DIR" "$SECOND_DIR"
 
-if [[ -z "$IMPORT_DIR" ]]; then
-  IMPORT_DIR="$(prompt_path "Import folder (SerialEM .idoc root)")"
-fi
 if [[ -z "$VOLUME_DIR" ]]; then
   VOLUME_DIR="$(prompt_path "Output volume folder")"
+fi
+if [[ -z "$IMPORT_DIR" ]]; then
+  IMPORT_DIR="$(prompt_path "Import folder (SerialEM .idoc root)")"
 fi
 
 if [[ -z "$IMPORT_DIR" || -z "$VOLUME_DIR" ]]; then
