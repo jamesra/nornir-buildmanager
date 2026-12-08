@@ -260,7 +260,9 @@ class XElementWrapper(ElementTree.Element):
             if x == obj:
                 return i
 
-        raise MissingElementError(obj, "Element:\t{0}\n is not a child of:\n\t{1}".format(str(obj), str(self)))
+        # Name tags and attributes only: str() of a container serializes its whole subtree
+        raise MissingElementError(obj, f"<{getattr(obj, 'tag', obj)} {dict(getattr(obj, 'attrib', {}))}> is not a child "
+                                       f"of <{self.tag} {dict(self.attrib)}>")
 
     @classmethod
     def __GetCreationTimeString__(cls) -> str:

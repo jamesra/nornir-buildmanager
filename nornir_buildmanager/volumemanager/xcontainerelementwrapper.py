@@ -342,7 +342,13 @@ class XContainerElementWrapper(XResourceElementWrapper):
             prettyoutput.LogErr("Unexpected error loading linked XML file: {0}\n{1}".format(fullpath, str(e)))
             raise e
 
-        self._ReplaceChildElementInPlace(old=link_node, new=loaded_element)
+        try:
+            self._ReplaceChildElementInPlace(old=link_node, new=loaded_element)
+        except MissingElementError as e:
+            # A nested call replaced this link first: validating a sibling regenerates levels, which reads
+            # TilePyramid.Levels again. The multi-link path below already tolerates this (RC2_4Square_Aligned, 2026-12-07).
+            prettyoutput.Log(f"Link already replaced by a nested load: {e}")
+            return None
 
         # Check to ensure the newly loaded element is valid
         if loaded_element.NeedsValidation:
