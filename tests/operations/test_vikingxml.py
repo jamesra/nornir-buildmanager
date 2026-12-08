@@ -15,6 +15,7 @@ import pytest
 from nornir_buildmanager.exceptions import NornirUserException
 from nornir_buildmanager.operations import vikingxml
 from nornir_buildmanager.volumemanager.blocknode import BlockNode
+from nornir_buildmanager.volumemanager.channelnode import ChannelNode
 from nornir_buildmanager.volumemanager.mappingnode import MappingNode
 from nornir_buildmanager.volumemanager.sectionmappingsnode import SectionMappingsNode
 from nornir_buildmanager.volumemanager.sectionnode import SectionNode
@@ -834,3 +835,81 @@ def test_about_xml_section_channel_info_merges_into_the_sections_container() -> 
     assert sections['1'].getAttribute('Path') == '0001'
     # a8be930's protection stays: the Volume Scale is merged once, not into nested Scales.
     assert len([c for c in volume.childNodes if c.nodeName == 'Scale']) == 1
+
+
+def _volume_with_section_scales(scales: dict[int, float], center: int = 5,
+                                cmp_scale: float | None = None) -> VolumeNode:
+    """A volume whose sections have the given TEM Scales, a StosMap centred on *center* and a StosGroup whose
+    transforms register each other section to *center* on TEM. *cmp_scale* adds a CMP channel to the root."""
+    volume = VolumeNode.Create(Name="TestVolume", Path="/tmp/test-volume")
+    block = BlockNode.Create(Name="TEM", Path="TEM")
+    volume.append(block)
+    for number, nm in scales.items():
+        section = SectionNode.Create(number)
+        block.append(section)
+        channel = ChannelNode.Create('TEM')
+        section.append(channel)
+        channel.SetScale(nm)
+        if number == center and cmp_scale is not None:
+            cmp = ChannelNode.Create('CMP')
+            section.append(cmp)
+            cmp.SetScale(cmp_scale)
+
+    stos_map = StosMapNode.Create(Name="TestMap")
+    stos_map.CenterSection = center
+    mapped = [n for n in scales if n != center]
+    stos_map.append(MappingNode.Create(center, mapped))
+    block.append(stos_map)
+
+    group = StosGroupNode.Create(Name="SliceToVolume1", Downsample=1)
+    for number in mapped:
+        section_mapping = SectionMappingsNode.Create(MappedSectionNumber=number)
+        transform = TransformNode.Create(Name="stos", Type="Grid", Path=f"{number}-{center}.stos",
+                                         attrib={'ControlChannelName': 'TEM', 'MappedChannelName': 'TEM'})
+        transform.ControlSectionNumber = center
+        transform.MappedSectionNumber = number
+        section_mapping.append(transform)
+        group.append(section_mapping)
+    block.append(group)
+    return volume
+
+
+@pytest.mark.parametrize('wrong_nm', [2.6, 1.5], ids=['larger', 'smaller'])
+def test_the_volume_scale_is_the_root_sections_scale(wrong_nm: float) -> None:
+    """Review q001083: one section with a wrong pixel size no longer sets the volume Scale. The 1.5 nm case gave
+    1.5 under the old smallest-Scale rule."""
+    volume = _volume_with_section_scales({4: 2.18, 5: 2.18, 6: wrong_nm}, cmp_scale=1.0)
+    assert vikingxml.DetermineVolumeScale(volume, 'TestMap', 'SliceToVolume1') == ('nm', 2.18)
+
+
+def test_without_a_stos_map_the_volume_scale_is_the_smallest(caplog: pytest.LogCaptureFixture) -> None:
+    volume = _volume_with_section_scales({4: 2.18, 5: 2.18, 6: 1.5})
+    with caplog.at_level(logging.WARNING, logger=vikingxml.__name__):
+        assert vikingxml.DetermineVolumeScale(volume) == ('nm', 1.5)
+    assert any('no StosMap given' in r.getMessage() for r in caplog.records)
+
+
+def test_a_root_without_a_scale_falls_back_to_the_smallest(caplog: pytest.LogCaptureFixture) -> None:
+    volume = _volume_with_section_scales({4: 2.18, 5: 2.18, 6: 1.5})
+    root_channel = volume.find('Block').GetSection(5).GetChannel('TEM')
+    root_channel.remove(root_channel.find('Scale'))
+    with caplog.at_level(logging.WARNING, logger=vikingxml.__name__):
+        assert vikingxml.DetermineVolumeScale(volume, 'TestMap', 'SliceToVolume1') == ('nm', 1.5)
+    assert any('root section 5' in r.getMessage() and 'has no Scale' in r.getMessage() for r in caplog.records)
+
+
+def test_a_section_scale_unlike_the_roots_is_named(caplog: pytest.LogCaptureFixture) -> None:
+    volume = _volume_with_section_scales({4: 2.19, 5: 2.18, 6: 2.6})
+    with caplog.at_level(logging.WARNING, logger=vikingxml.__name__):
+        vikingxml.DetermineVolumeScale(volume, 'TestMap', 'SliceToVolume1')
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert '6: 2.6 nm' in warnings[0]
+    assert '4:' not in warnings[0]  # 2.19 is within 1% of 2.18
+
+
+def test_agreeing_sections_log_no_scale_warning(caplog: pytest.LogCaptureFixture) -> None:
+    volume = _volume_with_section_scales({4: 2.18, 5: 2.18, 6: 2.18})
+    with caplog.at_level(logging.WARNING, logger=vikingxml.__name__):
+        assert vikingxml.DetermineVolumeScale(volume, 'TestMap', 'SliceToVolume1') == ('nm', 2.18)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

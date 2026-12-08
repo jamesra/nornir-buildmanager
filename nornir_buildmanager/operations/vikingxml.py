@@ -284,7 +284,7 @@ def CreateVikingXML(StosMapName=None, StosGroupName: str | list[str] | None = No
 
     link_prefetch.preload_descendants(InputVolumeNode, _VIKINGXML_LINK_LEVELS)
 
-    (units_of_measure, units_per_pixel) = DetermineVolumeScale(InputVolumeNode)
+    (units_of_measure, units_per_pixel) = DetermineVolumeScale(InputVolumeNode, StosMapName, StosGroupName)
     if units_of_measure is not None:
         AddScaleData(OutputVolumeNode, units_of_measure, units_per_pixel)
 
@@ -476,11 +476,118 @@ def RecursiveMergeAboutXML(path, xmlFileName, sourceXML="About.xml"):
     return Url
 
 
-def DetermineVolumeScale(InputVolumeNode):
-    """
-    Returns the highest resolution found in all sections of the volume
-    """
+def DetermineVolumeScale(InputVolumeNode, StosMapName: str | None = None,
+                         StosGroupName: str | list[str] | None = None) -> tuple[str | None, float | None]:
+    """Return (units of measure, units per pixel) of the volume: the Scale of the StosMap's root section.
 
+    SliceToVolume maps every section into its StosMap's center (root) section's pixels, so the volume's pixel
+    units are the root's (James, review q001083). The root's channel is the control channel the exported
+    StosGroups registered it with. Sections whose Scale on that channel differs from the root's by more than
+    ``_SCALE_OUTLIER_FRACTION`` are named in a warning and left as they are. With no map, no root Scale, or a
+    root channel that cannot be told, the volume falls back to the smallest Scale of any channel, with a warning.
+    """
+    if InputVolumeNode.find('Block/Section/Channel/Scale') is None:
+        return (None, None)  # no section records a Scale: nothing to choose, nothing to warn about
+    root_scale = _root_section_scale(InputVolumeNode, StosMapName, _normalize_stos_group_names(StosGroupName))
+    if root_scale is not None:
+        return root_scale
+    return _min_volume_scale(InputVolumeNode)
+
+
+# A section whose Scale differs from the root's by more than this fraction is named in a warning.
+_SCALE_OUTLIER_FRACTION = 0.01
+
+
+def _root_section_scale(InputVolumeNode, StosMapName: str | None,
+                        stos_group_names: list[str]) -> tuple[str, float] | None:
+    """(units, units per pixel) of the StosMap's root section on its registration channel; None (after a warning)
+    when it cannot be found."""
+    logger = logging.getLogger(__name__)
+    fallback = "using the smallest Scale of any section and channel"
+    if StosMapName is None:
+        logger.warning(f"CreateVikingXML: no StosMap given, so the volume Scale has no root section; {fallback}")
+        return None
+
+    for block_node in InputVolumeNode.findall('Block'):
+        stos_map = block_node.GetChildByAttrib('StosMap', 'Name', StosMapName)
+        if stos_map is None:
+            continue
+        center = stos_map.CenterSection
+        if center is None:
+            logger.warning(f"CreateVikingXML: StosMap '{StosMapName}' has no CenterSection; {fallback}")
+            return None
+        root_section = block_node.GetSection(center)
+        if root_section is None:
+            logger.warning(f"CreateVikingXML: StosMap '{StosMapName}' center section {center} is not in block "
+                           f"{block_node.Name}; {fallback}")
+            return None
+
+        channel_names = _root_control_channel_names(block_node, center, stos_group_names)
+        scaled = {channel.Name: channel.find('Scale') for channel in root_section.Channels}
+        scaled = {name: node for name, node in scaled.items() if node is not None and node.X is not None}
+        if channel_names:
+            candidates = [name for name in channel_names if name in scaled]
+        else:
+            candidates = list(scaled)
+        values = {(scaled[name].X.UnitsOfMeasure, scaled[name].X.UnitsPerPixel) for name in candidates}
+        if len(values) != 1:
+            if not candidates:
+                reason = "has no Scale" + (f" on channel {', '.join(sorted(channel_names))}" if channel_names else "")
+            else:
+                reason = (f"has different Scales on channels {', '.join(sorted(candidates))} and the StosGroups "
+                          "do not say which one was registered")
+            logger.warning(f"CreateVikingXML: root section {center} of StosMap '{StosMapName}' {reason}; {fallback}")
+            return None
+
+        channel_name = candidates[0]
+        units, units_per_pixel = values.pop()
+        _warn_scale_outliers(block_node, channel_name, center, units, units_per_pixel)
+        return units, units_per_pixel
+
+    logger.warning(f"CreateVikingXML: StosMap '{StosMapName}' is not in the volume; {fallback}")
+    return None
+
+
+def _root_control_channel_names(block_node, center: int, stos_group_names: list[str]) -> set[str]:
+    """Control channel names recorded on the exported StosGroups' transforms that register to *center*."""
+    names: set[str] = set()
+    for group_name in stos_group_names:
+        group = block_node.GetChildByAttrib('StosGroup', 'Name', group_name)
+        if group is None:
+            continue
+        for transform in group.findall('SectionMappings/Transform'):
+            if transform.ControlSectionNumber == center:
+                name = transform.attrib.get('ControlChannelName')
+                if name:
+                    names.add(name)
+    return names
+
+
+def _warn_scale_outliers(block_node, channel_name: str, root_number: int, units: str,
+                         units_per_pixel: float) -> None:
+    """Log one warning naming the sections whose *channel_name* Scale differs from the root's by more than
+    ``_SCALE_OUTLIER_FRACTION``."""
+    outliers: list[str] = []
+    for section in block_node.Sections:
+        if section.Number == root_number:
+            continue
+        channel = section.GetChannel(channel_name)
+        scale_node = channel.find('Scale') if channel is not None else None
+        axis = scale_node.X if scale_node is not None else None
+        if axis is None:
+            continue
+        if axis.UnitsOfMeasure != units or \
+                abs(axis.UnitsPerPixel - units_per_pixel) > _SCALE_OUTLIER_FRACTION * units_per_pixel:
+            outliers.append(f"{section.Number}: {axis.UnitsPerPixel:g} {axis.UnitsOfMeasure}")
+    if outliers:
+        logging.getLogger(__name__).warning(
+            f"CreateVikingXML: volume Scale is root section {root_number}'s {units_per_pixel:g} {units}/pixel "
+            f"({channel_name}); {len(outliers)} section(s) record a {channel_name} Scale more than "
+            f"{_SCALE_OUTLIER_FRACTION:.0%} different, left as they are: {', '.join(outliers)}")
+
+
+def _min_volume_scale(InputVolumeNode) -> tuple[str | None, float | None]:
+    """The smallest UnitsPerPixel over every Block/Section/Channel/Scale (the rule before review q001083)."""
     ScaleNodes = list(InputVolumeNode.findall('Block/Section/Channel/Scale'))
     if ScaleNodes is None or len(ScaleNodes) == 0:
         return (None, None)
