@@ -427,6 +427,9 @@ def GridTransform(Parameters, TransformNode, FilterNode, RegistrationDownsample,
     - Settings whose arguments the command line did not give (``ExplicitArguments``) are read from an existing
       transform of that name, so a re-run with defaults refines that one instead of adding a default sibling.
       ``ExplicitArguments`` None (unknown) uses the passed settings as given.
+    - Explicit settings that differ from an unlocked transform of that name replace it (q001263, James: "replace"):
+      once the new transform's file is written, the old node and its .mosaic are cleaned. Stages built from the old
+      transform rebuild through their recorded input checksums. ``ExplicitArguments`` None counts as explicit.
     """
     Parameters = dict(Parameters)
     OutputTransformName = kwargs.get('OutputTransform', 'Refined_' + TransformNode.Name)
@@ -440,6 +443,8 @@ def GridTransform(Parameters, TransformNode, FilterNode, RegistrationDownsample,
         return None
 
     explicit_arguments = kwargs.get('ExplicitArguments', None)
+    replace_existing = explicit_arguments is None or not set(explicit_arguments).isdisjoint(
+        _GRID_SETTING_ARGUMENTS.values())
     if explicit_arguments is not None and existing_outputs:
         existing_output = existing_outputs[0]
         Parameters['sp'] = int(RegistrationDownsample)
@@ -567,6 +572,16 @@ def GridTransform(Parameters, TransformNode, FilterNode, RegistrationDownsample,
         except Exception as e:
             OutputTransformNode.Clean(f"Exception generating mosaic grid transform:\n{e}")
             raise
+
+    if replace_existing and os.path.exists(OutputTransformNode.FullPath):
+        for replaced in existing_outputs:
+            if replaced is OutputTransformNode or replaced.Path == OutputTransformNode.Path:
+                continue
+            Logger.info("Replacing %s (settings %s) with %s (settings %s): new settings replace an unlocked %s",
+                        replaced.FullPath, replaced.Type, OutputTransformNode.FullPath, OutputTransformNode.Type,
+                        OutputTransformName)
+            replaced.Clean(f"Replaced by {OutputTransformNode.Path}, refined with the settings passed (q001263)")
+            SaveRequired = True
 
     if SaveRequired:
         nornir_pools.ReleaseStagePools()

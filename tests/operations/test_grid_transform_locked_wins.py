@@ -1,4 +1,4 @@
-"""GridTransform keeps one output transform per name (q001169, James: locked-wins + reuse settings).
+"""GridTransform keeps one output transform per name (q001169, James: locked-wins + reuse settings; q001263: replace).
 
 ``Mosaic -CellArea 512`` wrote ``Grid_Cel512_...`` beside the default ``Grid_Cel128_...`` because the settings are in
 the file name, and the next default run refined the default one again even when the custom one was locked.
@@ -138,11 +138,54 @@ def test_default_rerun_of_current_grid_does_nothing(tmp_path) -> None:
     assert _grid_types(channel) == [_CUSTOM_TYPE]
 
 
-def test_explicit_settings_on_unlocked_grid_make_their_own_transform(tmp_path) -> None:
+def test_explicit_settings_replace_unlocked_grid(tmp_path) -> None:
+    """q001263 (James: "replace"): one Grid per channel; the old node and its .mosaic are cleaned."""
     channel, filter_node, translated = _channel_with_custom_grid(tmp_path, locked=False)
+    old_path = channel.find("Transform[@Name='Grid']").FullPath
     cells = _run(tmp_path, channel, filter_node, translated, ExplicitArguments=frozenset({'CellArea'}))
     assert cells == [(128, 128)]
-    assert sorted(_grid_types(channel)) == sorted([_CUSTOM_TYPE, '_Cel128_Mes8_Mes8_Thr0.25_it10_sp4'])
+    assert _grid_types(channel) == ['_Cel128_Mes8_Mes8_Thr0.25_it10_sp4']
+    assert not os.path.exists(old_path)
+    assert os.path.exists(channel.find("Transform[@Name='Grid']").FullPath)
+    # Translated_Prune (and its ManualOffsets, keyed by its name) is untouched.
+    assert os.path.exists(translated.FullPath)
+    assert channel.find("Transform[@Name='Translated_Prune']") is translated
+
+
+def test_unknown_explicit_arguments_replace_unlocked_grid(tmp_path) -> None:
+    """A caller passing its own settings (ExplicitArguments None) gets them, replacing the old Grid."""
+    channel, filter_node, translated = _channel_with_custom_grid(tmp_path, locked=False)
+    old_path = channel.find("Transform[@Name='Grid']").FullPath
+    assert _run(tmp_path, channel, filter_node, translated) == [(128, 128)]
+    assert _grid_types(channel) == ['_Cel128_Mes8_Mes8_Thr0.25_it10_sp4']
+    assert not os.path.exists(old_path)
+
+
+def test_failed_refine_keeps_the_old_grid(tmp_path) -> None:
+    """The old Grid is cleaned only after the new one is written."""
+    channel, filter_node, translated = _channel_with_custom_grid(tmp_path, locked=False)
+    old_path = channel.find("Transform[@Name='Grid']").FullPath
+    level = SimpleNamespace(Downsample=4, FullPath=str(tmp_path / 'level4'))
+    with mock.patch.object(type(filter_node.TilePyramid), 'GetOrCreateLevel', return_value=[False, level]), \
+            mock.patch.object(nornir_imageregistration, 'RefineGridMosaic', side_effect=RuntimeError('boom')), \
+            mock.patch.object(registration.prettyoutput, 'Log'):
+        try:
+            registration.GridTransform(dict(_DEFAULTS), translated, filter_node, 4, logging.getLogger(__name__),
+                                       OutputTransform='Grid', ExplicitArguments=frozenset({'CellArea'}))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('RefineGridMosaic error was swallowed')
+    assert _grid_types(channel) == [_CUSTOM_TYPE]
+    assert os.path.exists(old_path)
+
+
+def test_locked_grid_is_not_replaced(tmp_path) -> None:
+    channel, filter_node, translated = _channel_with_custom_grid(tmp_path, locked=True)
+    old_path = channel.find("Transform[@Name='Grid']").FullPath
+    assert _run(tmp_path, channel, filter_node, translated, ExplicitArguments=frozenset({'CellArea'})) == []
+    assert _grid_types(channel) == [_CUSTOM_TYPE]
+    assert os.path.exists(old_path)
 
 
 def test_build_records_explicit_arguments_only() -> None:
