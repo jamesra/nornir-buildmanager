@@ -621,6 +621,33 @@ def test_create_vikingxml_writes_then_fails_on_missing_stos() -> None:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
+def test_a_cmp_only_section_row_is_not_a_missing_stos() -> None:
+    """A FinalStosMap row of a section with no TEM channel has no transform in a TEM group by design (Docs RC on
+    1.7.42: TEMAlign's Grid32 export failed on 697 -> 696); a TEM section's missing row still fails."""
+    temp_dir = tempfile.mkdtemp(prefix="nornir-vikingxml-")
+    try:
+        volume = _build_volume_with_stos_groups(['GroupA'], volume_path=temp_dir)
+        block = volume.find('Block')
+        assert block is not None
+        for number, channel_name in ((4, 'TEM'), (5, 'TEM'), (6, 'G')):
+            section = SectionNode.Create(number)
+            block.append(section)
+            section.append(ChannelNode.Create(channel_name))
+        block.GetChildByAttrib('StosMap', 'Name', 'TestMap').append(MappingNode.Create(5, [6]))
+        output = ETree.Element('Volume', {'Version': '2', 'num_stos': '0'})
+        _write_pending_stos_files(volume, 'GroupA')
+        assert vikingxml.ParseStos(volume, output, 'TestMap', 'GroupA') == []
+
+        section_7 = SectionNode.Create(7)
+        block.append(section_7)
+        section_7.append(ChannelNode.Create('TEM'))
+        block.GetChildByAttrib('StosMap', 'Name', 'TestMap').append(MappingNode.Create(5, [7]))
+        output = ETree.Element('Volume', {'Version': '2', 'num_stos': '0'})
+        assert vikingxml.ParseStos(volume, output, 'TestMap', 'GroupA') == ['GroupA: 7 -> 5']
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
 def _export_groups(temp_dir: str, group_names: list[str]) -> ETree.Element:
     """CreateVikingXML for *group_names* of a three-group volume in *temp_dir*; return the written root."""
     volume = _build_volume_with_stos_groups(['GroupA', 'GroupB', 'GroupC'], volume_path=temp_dir)

@@ -720,9 +720,19 @@ def _parse_stos_for_group(InputVolumeNode, OutputVolumeNode, StosMapName: str, S
         if group_meta is None:
             group_meta = (BlockNode, StosGroup)
 
+        # A FinalStosMap row of a section with none of this group's registration channels (a CMP-only section kept
+        # by SelectBestRegistrationChain, 7322184) has no transform in a TEM group such as Grid32 by design: report
+        # it, but it is not a missing transform (Docs RC on 1.7.42: TEMAlign stopped at the Grid32 export).
+        unregistrable = _cmp_only_sections(BlockNode, _registration_channel_names(InputVolumeNode, [StosGroupName]))
+
         for Mapping in StosMapNode.findall('Mapping'):
             for MappedSection in Mapping.Mapped:
                 SectionMappingNode = StosGroup.GetChildByAttrib('SectionMappings', 'MappedSectionNumber', MappedSection)
+                if SectionMappingNode is None and int(MappedSection) in unregistrable:
+                    prettyoutput.Log(f"{StosGroupName} does not register section {int(MappedSection)} "
+                                     f"({', '.join(unregistrable[int(MappedSection)])}: no {StosGroupName} channel); "
+                                     f"its {StosMapName} row is left out of this group")
+                    continue
                 if SectionMappingNode is None:
                     pair = UpdateTemplate % {'mapped': int(MappedSection), 'control': int(Mapping.Control)}
                     prettyoutput.LogErr(f"No Section Mapping found in {StosGroupName} for {pair}")

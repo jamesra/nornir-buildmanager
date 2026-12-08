@@ -98,11 +98,12 @@ is_capture_dir() {
 
 # volume_then_capture FIRST SECOND: set VOLUME_DIR and IMPORT_DIR from the scripts' positional folders.
 # The order is <volume> <capture>, as nornir-build takes them (James, q001254). The old <capture> <volume>
-# order is still accepted when the folders show it: the first holds .idoc/.mrc files, or the second already
-# holds VolumeData.xml. Then a one-line deprecation note is printed and the two are swapped.
+# order is still accepted when the folders show it: the first holds .idoc/.mrc files and the second does not.
+# Then a one-line deprecation note is printed and the two are swapped. A VolumeData.xml in a folder decides
+# nothing: a capture folder can carry one (nornir-testdata RC2_4Square), which swapped a correct call (Docs RC).
 volume_then_capture() {
   local first="$1" second="$2"
-  if [[ -n "$first" && -n "$second" ]] && { is_capture_dir "$first" || [[ -f "$second/VolumeData.xml" ]]; } \
+  if [[ -n "$first" && -n "$second" ]] && is_capture_dir "$first" && ! is_capture_dir "$second" \
       && ! [[ -f "$first/VolumeData.xml" ]]; then
     echo "note: <capture> <volume> order is deprecated; use <volume> <capture> (as nornir-build). Using volume $second, capture $first." >&2
     VOLUME_DIR="$second"
