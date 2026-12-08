@@ -1053,8 +1053,22 @@ def MergeChildren(volumeParent, aboutParent):
         # <Volume> was merged into the Scale of each nested Pyramid and Tileset (Docs RC, 2026-12-06).
         volumeElements = [child for child in volumeParent.childNodes
                           if child.nodeType == child.ELEMENT_NODE and child.nodeName == aboutElement.nodeName]
+        # The export lists its <Section> elements in a <Sections> container, while About.xml writes them directly
+        # under <Volume>: match those inside the container (RC1's per-section ChannelInfo, lost in 1.7.39).
+        containers = [child for child in volumeParent.childNodes
+                      if child.nodeType == child.ELEMENT_NODE and child.nodeName == aboutElement.nodeName + 's']
+        if len(volumeElements) == 0 and containers:
+            volumeElements = [item for container in containers for item in container.childNodes
+                              if item.nodeType == item.ELEMENT_NODE and item.nodeName == aboutElement.nodeName]
+            matched = [element for element in volumeElements if ElementsEqual(element, aboutElement)]
+            if not matched:
+                logging.getLogger(__name__).warning(
+                    f"About.xml <{aboutElement.nodeName}> {_DescribeAttributes(aboutElement)} matches no "
+                    f"<{aboutElement.nodeName}> of the export; skipped")
+            for volElement in matched:
+                MergeElements(volElement, aboutElement)
         # The volume doesn't have any elements like this.  Add them
-        if len(volumeElements) == 0:
+        elif len(volumeElements) == 0:
             newNode = aboutElement.cloneNode(True)
             prettyoutput.Log('NewNode' + newNode.toxml())
             volumeParent.insertBefore(newNode, volumeParent.firstChild)
@@ -1063,6 +1077,13 @@ def MergeChildren(volumeParent, aboutParent):
                 MergeElements(volElement, aboutElement)
 
         aboutElement = aboutElement.nextSibling
+
+
+def _DescribeAttributes(element) -> str:
+    """An element's attributes as ``name="value"`` text for a log line."""
+    if not element.hasAttributes():
+        return ''
+    return ' '.join(f'{name}="{value}"' for name, value in element.attributes.items())
 
 
 def _MismatchedAttributes(volumeElement, aboutElement) -> list[str]:

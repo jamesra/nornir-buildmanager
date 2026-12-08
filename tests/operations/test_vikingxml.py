@@ -801,3 +801,36 @@ def test_stos_map_and_group_check_on_a_saved_and_loaded_volume(tmp_path) -> None
     vikingxml._require_stos_map_and_groups(volume, 'FinalStosMap', ['Grid32'])
     with pytest.raises(NornirUserException, match="existing StosMaps: FinalStosMap"):
         vikingxml._require_stos_map_and_groups(volume, 'SliceToVolume', ['Grid32'])
+
+
+def test_about_xml_section_channel_info_merges_into_the_sections_container() -> None:
+    """About.xml's <Volume><Section Number=N><ChannelInfo> reaches the export's <Volume><Sections><Section Number=N>.
+
+    1.7.39 (a8be930) matched only direct <Volume> children, so it added About's first Section as a bare <Section>
+    under <Volume> and dropped every other one: RC1 lost its CMP overlays (Build2 RC RC1, 2026-12-07).
+    """
+    from xml.dom import minidom
+
+    volume = minidom.parseString(
+        '<Volume name="RC1"><Scale><X UnitsOfMeasure="nm" UnitsPerPixel="2.18"/></Scale><Sections>'
+        '<Section Number="1" Path="0001"/><Section Number="30" Path="0030"/><Section Number="31" Path="0031"/>'
+        '</Sections></Volume>').documentElement
+    about = minidom.parseString(
+        '<Volume name="RC1"><Scale><X UnitsOfMeasure="nm" UnitsPerPixel="2.18"/></Scale>'
+        '<Section Number="1"><ChannelInfo><Channel Section="0" Channel="GABA"/></ChannelInfo></Section>'
+        '<Section Number="30"><ChannelInfo><Channel Channel="Taurine"/></ChannelInfo></Section>'
+        '<Section Number="999"><ChannelInfo><Channel Channel="AGB"/></ChannelInfo></Section>'
+        '</Volume>').documentElement
+
+    vikingxml.MergeElements(volume, about)
+
+    direct = [c.nodeName for c in volume.childNodes if c.nodeType == c.ELEMENT_NODE]
+    assert 'Section' not in direct
+    sections = {s.getAttribute('Number'): s for s in volume.getElementsByTagName('Section')}
+    assert sorted(sections) == ['1', '30', '31']
+    assert [c.getAttribute('Channel') for c in sections['1'].getElementsByTagName('Channel')] == ['GABA']
+    assert [c.getAttribute('Channel') for c in sections['30'].getElementsByTagName('Channel')] == ['Taurine']
+    assert sections['31'].getElementsByTagName('ChannelInfo') == []
+    assert sections['1'].getAttribute('Path') == '0001'
+    # a8be930's protection stays: the Volume Scale is merged once, not into nested Scales.
+    assert len([c for c in volume.childNodes if c.nodeName == 'Scale']) == 1
