@@ -1409,8 +1409,9 @@ def SolveImportTileGains(histogram_cache_path: str,
 #: while the CIFS client re-establishes its session (RC2-v2 sections 1307 and 1394 failed on ECONNABORTED, 2026-12-08).
 CRUSH_WRITE_TRANSIENT_ERRNOS = io_retry.TRANSIENT_ERRNOS | frozenset({errno.EFAULT, errno.EINTR, errno.EIO})
 
-#: Seconds to wait before each retry of a crushed tile; one more attempt than delays.
-CRUSH_WRITE_RETRY_DELAYS_S = (0.5, 2.0)
+#: Seconds to wait before each retry of a crushed tile; one more attempt than delays. The same schedule as the other
+#: tile writes (``io_retry.WRITE_ATTEMPTS``, 63.5 s at most): 2.5 s is shorter than a CIFS session re-establishment.
+CRUSH_WRITE_RETRY_DELAYS_S = tuple(io_retry.WRITE_BASE_DELAY * 2 ** i for i in range(io_retry.WRITE_ATTEMPTS - 1))
 
 
 def CrushTileToFileWithRetry(source: str, target: str, params: CrushParams, flip: bool,
