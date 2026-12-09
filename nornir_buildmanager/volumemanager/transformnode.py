@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import math
-import os
 
-from nornir_buildmanager.volumemanager import ITransform, InputTransformHandler, MosaicBaseNode
+from nornir_buildmanager.volumemanager import ITransform, InputTransformHandler, MosaicBaseNode, fs_checks
 from nornir_shared import prettyoutput as prettyoutput
 import nornir_shared.misc
 
@@ -382,8 +381,8 @@ class TransformNode(MosaicBaseNode, InputTransformHandler, ITransform):
         if valid and not self.Locked:
             valid, reason = InputTransformHandler.InputTransformIsValid(self)
 
-        # We can delete a locked transform if it does not exist on disk
-        if not valid and not os.path.exists(self.FullPath):
+        # We can delete a locked transform if it does not exist on disk (a failed read raises: it stays locked)
+        if not valid and not fs_checks.path_exists(self.FullPath):
             self.Locked = False
             return False, "Transform does not exist on disk"
 

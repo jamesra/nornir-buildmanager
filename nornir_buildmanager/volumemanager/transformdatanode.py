@@ -1,8 +1,10 @@
 from __future__ import annotations
 
-import os
-
-from nornir_buildmanager.volumemanager import InputTransformHandler, XFileElementWrapper
+from nornir_buildmanager.volumemanager import (
+    InputTransformHandler,
+    XFileElementWrapper,
+    fs_checks,
+)
 
 
 class TransformDataNode(InputTransformHandler, XFileElementWrapper):
@@ -17,7 +19,7 @@ class TransformDataNode(InputTransformHandler, XFileElementWrapper):
     def IsValid(self) -> tuple[bool, str]:
 
         '''Checking the last modified time also checks if the file exists, so we just check file existence'''
-        if not os.path.exists(self.FullPath):
+        if not fs_checks.path_exists(self.FullPath):  # Raises, rather than "does not exist", on a failed read
             return False, 'File does not exist'
         #if self.FileSystemModifiedSinceLastValidation:
         #    if not os.path.exists(self.FullPath):

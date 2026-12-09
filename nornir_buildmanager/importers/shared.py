@@ -39,7 +39,7 @@ import nornir_shared.prettyoutput as prettyoutput
 from nornir_shared.histogram import Histogram
 import nornir_shared.plot as plot
 import nornir_pools
-from nornir_imageregistration import noise_crush, tile_gains
+from nornir_imageregistration import io_retry, noise_crush, tile_gains
 from nornir_imageregistration.files import mosaicfile
 from nornir_imageregistration.noise_crush import CrushParams
 import numpy as np
@@ -1404,8 +1404,10 @@ def SolveImportTileGains(histogram_cache_path: str,
 #: ("Bad address") from a CrushTiles worker failed ImportIDoc on sections 541 and 787 of about 790, and re-running each
 #: section imported it. EIO is included because a soft CIFS mount returns it for a dropped request (nornir_shared's
 #: copy_file retries it for the same reason); a real disk fault still fails after the last attempt. EINTR is
-#: retried by Python itself (PEP 475) and listed for a call that surfaces it anyway.
-CRUSH_WRITE_TRANSIENT_ERRNOS = frozenset({errno.EFAULT, errno.EAGAIN, errno.EINTR, errno.EIO})
+#: retried by Python itself (PEP 475) and listed for a call that surfaces it anyway. The rest come from
+#: ``io_retry.TRANSIENT_ERRNOS``, shared with the other tile writes: EAGAIN and EBUSY, and ECONNABORTED and ECONNRESET
+#: while the CIFS client re-establishes its session (RC2-v2 sections 1307 and 1394 failed on ECONNABORTED, 2026-12-08).
+CRUSH_WRITE_TRANSIENT_ERRNOS = io_retry.TRANSIENT_ERRNOS | frozenset({errno.EFAULT, errno.EINTR, errno.EIO})
 
 #: Seconds to wait before each retry of a crushed tile; one more attempt than delays.
 CRUSH_WRITE_RETRY_DELAYS_S = (0.5, 2.0)
@@ -1432,8 +1434,8 @@ def CrushTileToFileWithRetry(source: str, target: str, params: CrushParams, flip
                 f"({errno.errorcode.get(e.errno or 0, '?')}): {e} (attempt {attempt + 1} of {attempts})")
             try:
                 os.remove(target)
-            except FileNotFoundError:
-                pass
+            except OSError:
+                pass  # Gone already, or the share refused this too: the next attempt overwrites the tile whole.
             time.sleep(delay)
     raise AssertionError('unreachable: the loop returns or raises')
 

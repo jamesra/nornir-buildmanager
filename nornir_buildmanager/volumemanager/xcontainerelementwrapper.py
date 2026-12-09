@@ -10,6 +10,7 @@ from xml.parsers import expat
 
 from nornir_buildmanager.exceptions import UnreadableLinkedMetadataError
 from nornir_buildmanager.metadata import shadow_write
+from nornir_buildmanager.volumemanager import fs_checks
 from nornir_buildmanager.volumemanager.container_storage import (
     VOLUME_DATA_FILENAME,
     XML_CONTAINER_STORAGE,
@@ -42,13 +43,16 @@ def _folder_holds_anything(path: str) -> bool:
     """True when *path* is a folder with at least one entry (hidden ones such as .desktop_ini aside).
 
     A linked container whose folder is gone or empty has nothing to lose, and an import writes the parent's link
-    before the new child's VolumeData.xml, so such a link is dropped and rebuilt as before.
+    before the new child's VolumeData.xml, so such a link is dropped and rebuilt as before. A folder that cannot be
+    read, after transient share errors are retried, counts as holding something: its link is kept, not dropped.
     """
     try:
-        with os.scandir(path) as entries:
-            return any(not entry.name.startswith('.') for entry in entries)
-    except OSError:
+        return fs_checks.folder_has_entry(path)
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError as e:
+        logging.getLogger(__name__).warning("Keeping the link to %s: its folder could not be read (%s)", path, e)
+        return True
 
 
 def _unreadable_link_message(container_path: str, volume_dir: str, e: BaseException) -> str:
@@ -214,27 +218,22 @@ class XContainerElementWrapper(XResourceElementWrapper):
         return
 
     def IsValid(self) -> tuple[bool, str]:
+        """Invalid when the container's folder is missing or holds no file or folder (hidden entries aside).
+
+        A folder that cannot be read is not invalid: transient share errors are retried (``fs_checks``) and any other
+        error, or the last transient one, propagates, so ``CleanIfInvalid`` never deletes a container over a failed
+        read.
+        """
         ResourcePath = self.FullPath
 
         if self.Parent is not None:  # Don't check for validity if our node has not been added to the tree yet
             try:
-                files_found = False
-                with os.scandir(ResourcePath) as pathscan:
-                    for item in pathscan:
-                        if item.name[0] == '.':  # Avoid the .desktop_ini files of the world
-                            continue
-
-                        if item.is_file() or item.is_dir():
-                            files_found = True
-                            break
-
-                if not files_found:
+                if not fs_checks.folder_has_entry(ResourcePath, files_and_folders_only=True):
                     return False, f'Directory is empty: {ResourcePath}'
-
             except FileNotFoundError:
                 return False, f'{ResourcePath} does not exist'
 
-        elif not os.path.isdir(ResourcePath):
+        elif not fs_checks.is_directory(ResourcePath):
             return False, 'Directory does not exist'
 
         return super(XContainerElementWrapper, self).IsValid()

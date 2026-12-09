@@ -5,7 +5,7 @@ import os
 
 import nornir_buildmanager
 from nornir_buildmanager.volumemanager import ImageNode, InputTransformHandler, LevelNode, PyramidLevelHandler, \
-    XContainerElementWrapper
+    XContainerElementWrapper, fs_checks
 import nornir_shared.checksum
 from nornir_shared import prettyoutput as prettyoutput
 
@@ -171,8 +171,8 @@ class ImageSetBaseNode(InputTransformHandler,
             # if valid:
             # [valid, reason] = super(TransformNode, self).IsValid()
 
-        # We can delete a locked transform if it does not exist on disk
-        if not valid and not os.path.exists(self.FullPath):
+        # We can delete a locked transform if it does not exist on disk (a failed read raises: it stays locked)
+        if not valid and not fs_checks.path_exists(self.FullPath):
             self.Locked = False
 
         return valid, reason

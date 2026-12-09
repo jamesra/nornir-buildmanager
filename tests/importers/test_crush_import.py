@@ -333,6 +333,24 @@ class TestCrushTileWriteRetry(unittest.TestCase):
         self.assertEqual(self._read(self.target), self._read(self.expected))
         self.assertEqual(int(stats.code_histogram.sum()), 32 * 24)
 
+    def _assert_retried_once(self, errno_value: int, error_type: type[OSError], name: str) -> None:
+        save, calls = _failing_save(1, errno_value)
+        with mock.patch.object(noise_crush, 'save_crushed_png', save), \
+                self.assertLogs('nornir_buildmanager.importers.shared.CrushTiles', 'WARNING') as logs:
+            shared.CrushTileToFileWithRetry(self.source, self.target, PARAMS, True)
+        self.assertEqual(len(calls), 2)
+        self.assertIn(name, logs.output[0])
+        self.assertEqual(self._read(self.target), self._read(self.expected))
+        # The injected OSError(errno_value) is this class, as Pillow raised it on storage2.
+        self.assertIsInstance(OSError(errno_value, os.strerror(errno_value)), error_type)
+
+    def test_connection_aborted_is_retried(self) -> None:
+        """RC2-v2 sections 1307 and 1394 (2026-12-08): the CIFS session dropped mid-write, errno 103."""
+        self._assert_retried_once(errno.ECONNABORTED, ConnectionAbortedError, 'ECONNABORTED')
+
+    def test_connection_reset_is_retried(self) -> None:
+        self._assert_retried_once(errno.ECONNRESET, ConnectionResetError, 'ECONNRESET')
+
     def test_persistent_efault_raises_after_the_last_attempt(self) -> None:
         save, calls = _failing_save(10, errno.EFAULT)
         with mock.patch.object(noise_crush, 'save_crushed_png', save), \

@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import datetime
-import os
 from typing import cast
 
 import nornir_buildmanager
 import nornir_buildmanager.volumemanager as volumemanager
+from nornir_buildmanager.volumemanager import fs_checks
 
 
 class LevelNode(volumemanager.XContainerElementWrapper):
@@ -107,7 +107,7 @@ class LevelNode(volumemanager.XContainerElementWrapper):
     def IsValid(self) -> tuple[bool, str]:
         """Remove level directories without files, or with more files than they should have"""
 
-        if not os.path.isdir(self.FullPath):
+        if not fs_checks.is_directory(self.FullPath):  # Raises, rather than "does not exist", on a failed read
             return False, 'Directory does not exist'
 
         # We need to be certain to avoid the pathscan that occurs in our parent class,

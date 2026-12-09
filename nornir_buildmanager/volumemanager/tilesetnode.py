@@ -7,7 +7,7 @@ from pathlib import Path
 import nornir_imageregistration
 import nornir_buildmanager
 from nornir_buildmanager.volumemanager import XContainerElementWrapper, PyramidLevelHandler, InputTransformHandler, \
-    LevelNode
+    LevelNode, fs_checks
 from nornir_shared import prettyoutput as prettyoutput
 import nornir_imageregistration
 
@@ -110,8 +110,8 @@ class TilesetNode(XContainerElementWrapper, PyramidLevelHandler, InputTransformH
             # if valid:
             # [valid, reason] = super(TransformNode, self).IsValid()
 
-        # We can delete a locked transform if it does not exist on disk
-        if not valid and not os.path.exists(self.FullPath):
+        # We can delete a locked transform if it does not exist on disk (a failed read raises: it stays locked)
+        if not valid and not fs_checks.path_exists(self.FullPath):
             self.Locked = False
 
         return valid, reason

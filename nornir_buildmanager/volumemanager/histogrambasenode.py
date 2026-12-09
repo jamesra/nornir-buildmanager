@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import os
-
-from nornir_buildmanager.volumemanager import DataNode, ImageNode, InputTransformHandler, XElementWrapper
+from nornir_buildmanager.volumemanager import DataNode, ImageNode, InputTransformHandler, XElementWrapper, fs_checks
 
 
 class HistogramBase(InputTransformHandler, XElementWrapper):
@@ -52,7 +50,7 @@ class HistogramBase(InputTransformHandler, XElementWrapper):
         if self.DataNode is None:
             return False, "No data node found"
         else:
-            if not os.path.exists(self.DataNode.FullPath):
+            if not fs_checks.path_exists(self.DataNode.FullPath):  # Raises, rather than "no file", on a failed read
                 return False, "No file to match data node"
 
         '''Check for the transform node and ensure the checksums match'''
