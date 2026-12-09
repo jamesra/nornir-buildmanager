@@ -13,8 +13,10 @@
 #   ./TEMBuild-import.sh /storage4/MyVolume /data/idoc
 #   IMPORT_DIR=/data/idoc VOLUME_DIR=/storage4/MyVolume ./TEMBuild-import.sh
 #   ./TEMBuild-import.sh /storage4/MyVolume /data/idoc -start-at Mosaic
+#   ./TEMBuild-import.sh /storage4/MyVolume /data/idoc -Sections 696
 #
-# Arguments after the volume and import folders are passed to TEMBuild.sh (not to the import) as nornir-build
+# -Sections <list> after the two folders goes to the import and to TEMBuild.sh, so only those sections are
+# imported and built. The other arguments are passed to TEMBuild.sh (not to the import) as nornir-build
 # global options, e.g. -start-at / -stop-after; see TEMBuild.sh.
 #
 # Environment (optional overrides):
@@ -31,7 +33,7 @@ preprocess_script_args "$@"
 set -- ${TEM_ARGS[@]+"${TEM_ARGS[@]}"}
 
 # First two arguments are the volume and import (capture) folders unless they are options;
-# the rest are passed to TEMBuild.sh (e.g. -start-at Mosaic).
+# the rest are passed to TEMBuild.sh (e.g. -start-at Mosaic), and -Sections to the import as well.
 IMPORT_DIR="${IMPORT_DIR:-}"
 VOLUME_DIR="${VOLUME_DIR:-}"
 FIRST_DIR=""
@@ -61,5 +63,6 @@ fi
 require_existing_dir "import folder" "$IMPORT_DIR"
 mkdir -p "$VOLUME_DIR"
 
-bash "$(tem_script "$SCRIPT_DIR" TEMImport)" "$IMPORT_DIR" "$VOLUME_DIR"
+split_sections_args "$@"
+bash "$(tem_script "$SCRIPT_DIR" TEMImport)" "$VOLUME_DIR" "$IMPORT_DIR" ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"}
 exec bash "$(tem_script "$SCRIPT_DIR" TEMBuild)" "$VOLUME_DIR" "$@"

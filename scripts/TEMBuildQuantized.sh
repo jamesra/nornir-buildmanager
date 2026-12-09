@@ -32,8 +32,11 @@
 #   ./TEMBuildQuantized.sh /storage4/MyVolume
 #   VOLUME_DIR=/storage4/MyVolume ./TEMBuildQuantized.sh
 #   ./TEMBuildQuantized.sh /storage4/MyVolume -start-at Mosaic
+#   ./TEMBuildQuantized.sh /storage4/MyVolume -Sections 696 -start-at Mosaic
 #
-# Arguments after the volume folder are passed to nornir-build as global options,
+# -Sections <list> (e.g. 696 or 1,3,5-7) builds only those sections: it is passed to every step of the chain.
+# CreateVikingXML and MosaicReport accept it and still cover the whole volume.
+# The other arguments after the volume folder are passed to nornir-build as global options,
 # e.g. -start-at / -stop-after to run part of the chain (step number, Name#k, or a
 # Name that occurs once).
 #
@@ -54,6 +57,8 @@ if [[ $# -gt 0 && "$1" != -* ]]; then
   VOLUME_ARG="$1"
   shift
 fi
+split_sections_args "$@"
+set -- ${OTHER_ARGS[@]+"${OTHER_ARGS[@]}"}
 VOLUME_DIR="$(resolve_volume_dir "$VOLUME_ARG")"
 PYTHON="$(resolve_python)"
 COMP_LIB="${NORNIR_COMPUTATIONAL_LIBRARY:-$(default_computational_library "$PYTHON")}"
@@ -62,6 +67,7 @@ export_nornir_tem_env
 echo "Volume folder : $VOLUME_DIR"
 echo "Python        : $PYTHON"
 echo "Compute lib   : $COMP_LIB"
+echo "Sections      : ${SECTIONS_ARGS[*]:-(all)}"
 echo "Options       : ${*:-(none)}"
 echo
 
@@ -69,11 +75,11 @@ echo
 exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   -debug -computational_library "$COMP_LIB" "$@" \
   "$VOLUME_DIR" \
-  Prune -InputFilter Quantized -Downsample 4 -Channels TEM -DefaultThreshold 400 \
-  --then Mosaic -InputFilter Quantized -RegistrationDownsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM \
-  --then Assemble -Channels TEM -Filters Quantized -Downsample 16,32 -NoInterlace -Transform Grid \
-  --then AdjustAssembledContrast -InputFilter Quantized -OutputFilter Leveled -Downsample 16,32 -Channels TEM \
-  --then AssembleTiles -Filters Quantized -Transform Grid -Channels TEM -Shape 512,512 \
-  --then MosaicReport -PruneFilter Quantized -ContrastFilter Quantized -AssembleFilter Leveled -AssembleDownsample 16 -Output MosaicReport \
-  --then BuildTilePyramids -Channels TEM -Filters Quantized -Downsample 32 \
-  --then CreateVikingXML -OutputFile Mosaic
+  Prune -InputFilter Quantized -Downsample 4 -Channels TEM -DefaultThreshold 400 ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then Mosaic -InputFilter Quantized -RegistrationDownsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then Assemble -Channels TEM -Filters Quantized -Downsample 16,32 -NoInterlace -Transform Grid ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then AdjustAssembledContrast -InputFilter Quantized -OutputFilter Leveled -Downsample 16,32 -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then AssembleTiles -Filters Quantized -Transform Grid -Channels TEM -Shape 512,512 ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then MosaicReport -PruneFilter Quantized -ContrastFilter Quantized -AssembleFilter Leveled -AssembleDownsample 16 -Output MosaicReport ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then BuildTilePyramids -Channels TEM -Filters Quantized -Downsample 32 ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then CreateVikingXML -OutputFile Mosaic ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"}

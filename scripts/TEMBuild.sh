@@ -13,8 +13,10 @@
 #   ./TEMBuild.sh /storage4/MyVolume
 #   VOLUME_DIR=/storage4/MyVolume ./TEMBuild.sh
 #   ./TEMBuild.sh /storage4/MyVolume -start-at Mosaic
+#   ./TEMBuild.sh /storage4/MyVolume -Sections 696 -start-at Mosaic
 #
-# Arguments after the volume folder are passed to TEMBuildQuantized.sh as nornir-build global options.
+# Arguments after the volume folder are passed to TEMBuildQuantized.sh: -Sections <list> builds only those sections
+# (every step gets it), the rest are nornir-build global options.
 #
 # Environment: as TEMBuildQuantized.sh.
 

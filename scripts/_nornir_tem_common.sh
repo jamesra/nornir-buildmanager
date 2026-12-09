@@ -35,6 +35,35 @@ preprocess_script_args() {
   done
 }
 
+# split_sections_args ARGS...: set SECTIONS_ARGS to the -Sections <list> (or -Sections=<list>) in ARGS and
+# OTHER_ARGS to the rest, in order. The build scripts pass SECTIONS_ARGS to every step of their chain, so one
+# -Sections scopes the whole build (James, q001274); the rest stay nornir-build global options. Steps that cover the
+# whole volume (CreateVikingXML, MosaicReport) accept -Sections and ignore it.
+split_sections_args() {
+  SECTIONS_ARGS=()
+  OTHER_ARGS=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -Sections)
+        SECTIONS_ARGS+=("$1")
+        shift
+        if [[ $# -gt 0 ]]; then
+          SECTIONS_ARGS+=("$1")
+          shift
+        fi
+        ;;
+      -Sections=*)
+        SECTIONS_ARGS+=("$1")
+        shift
+        ;;
+      *)
+        OTHER_ARGS+=("$1")
+        shift
+        ;;
+    esac
+  done
+}
+
 prompt_path() {
   local label="$1"
   local default="${2:-}"

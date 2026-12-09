@@ -1534,6 +1534,9 @@
                       default="ImageReport.html" help="Name of report html file" required="False"/>
             <Argument flag="-BuilderEndpoint" dest="BuilderEndpoint" type="str"
                       help="Endpoint for builder" required="False"/>
+            <Argument flag="-Sections" dest="Sections" type="IntegerList"
+                      help="Accepted so one -Sections can be passed to every step of a build chain (TEMBuild -Sections). Not used: the report lists every section."
+                      required="False"/>
 
         </Arguments>
         <Select VariableName="ReportingElement" XPath="Block"/>
@@ -1646,6 +1649,9 @@
             <Argument flag="-OutputFile" dest="OutputFile"
                       help="Name of file to write .VikingXML is appended to name automatically"
                       required="True"/>
+            <Argument flag="-Sections" dest="Sections" type="IntegerList"
+                      help="Accepted so one -Sections can be passed to every step of a build chain (TEMBuild -Sections). Not used: the VikingXML lists every section."
+                      required="False"/>
         </Arguments>
 
         <PythonCall Function="vikingxml.CreateVikingXML"

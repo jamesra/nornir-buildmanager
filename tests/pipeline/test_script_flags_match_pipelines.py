@@ -46,6 +46,9 @@ CMD_COMMENT_RE = re.compile(r'^\s*(rem\b|::|#)', re.IGNORECASE)
 CMD_COMMAND_RE = re.compile(r'^\s*@?nornir-build\s+%1\s+(?P<rest>.*)$')
 # A script's own arguments: %1 in .cmd, $VOLUME_DIR or ${VOLUME_DIR} in .sh.
 SCRIPT_VARIABLE_RE = re.compile(r'%\d|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?')
+# Optional arguments a script adds when its caller gives them (-Sections): a shell array (${SECTIONS_ARGS[@]...})
+# in .sh, a variable (%SECTIONS_ARG%) in .cmd. They may be empty, so they are left out of the checks.
+CMD_OPTIONAL_ARGS_RE = re.compile(r'^%[A-Za-z_][A-Za-z0-9_]*%$')
 # Scripts kept as a .cmd and .sh pair with the same steps.
 PAIRED_SCRIPTS = ('TEMAlign', 'TEMBuildQuantized', 'TEMBuildLegacy', 'CMPBuild', 'CMPAlign', 'CMPIntoTEMAlign')
 
@@ -119,6 +122,11 @@ def sh_commands(path: Path) -> list[ScriptCommand]:
     return commands
 
 
+def is_optional_arguments(arg: str) -> bool:
+    """True for a token that holds optional arguments: a shell array (``[@]``) or a .cmd ``%VARIABLE%``."""
+    return '[@]' in arg or CMD_OPTIONAL_ARGS_RE.match(arg) is not None
+
+
 def script_argument_value(arg: str) -> str:
     """The value a script argument reaches nornir-build with: script arguments (%1, $VOLUME_DIR) become 1, cmd quotes
     are dropped."""
@@ -131,12 +139,13 @@ def script_argument_value(arg: str) -> str:
 def comparable_steps(commands: list[ScriptCommand]) -> list[str]:
     """One line per step, with batch arguments (%1) and shell variables ($VOLUME_DIR) both written <arg>.
 
-    Optional shell arrays (``${ALIGN_EXTRA[@]...}``) are dropped; they hold options the .cmd scripts do not have.
+    Optional arguments (``${ALIGN_EXTRA[@]...}``, ``%SECTIONS_ARG%``) are dropped; ALIGN_EXTRA holds options the
+    .cmd scripts do not have.
     """
     steps: list[str] = []
     for command in commands:
         args = [script_argument_value(SCRIPT_VARIABLE_RE.sub('<arg>', arg)).replace('\\', '/')
-                for arg in command.args if '[@]' not in arg]
+                for arg in command.args if not is_optional_arguments(arg)]
         steps.append(' '.join([command.pipeline, *args]))
     return steps
 
@@ -185,7 +194,7 @@ class TestScriptFlagsMatchPipelines(unittest.TestCase):
         problems: list[str] = []
         for command in all_script_commands():
             args = [command.pipeline, 'volume'] + [script_argument_value(arg) for arg in command.args
-                                                   if '[@]' not in arg]  # optional shell arrays
+                                                   if not is_optional_arguments(arg)]
             stderr = io.StringIO()
             try:
                 with contextlib.redirect_stderr(stderr):
