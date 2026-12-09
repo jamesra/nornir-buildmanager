@@ -13,7 +13,7 @@ import numpy as np
 
 import nornir_buildmanager.importers
 from nornir_buildmanager.exceptions import NornirMissingDependencyException, NornirUserException
-from nornir_buildmanager.importers import GetFileNameForTileNumber
+from nornir_buildmanager.importers import GetFileNameForTileNumber, shared
 import nornir_buildmanager.templates
 from nornir_buildmanager.volumemanager import *
 import nornir_imageregistration
@@ -552,6 +552,8 @@ class DigitalMicrograph4Import(object):
 
             TilePyramidObj = cls.AddAndImportImageToTilePyramid(TilePyramidObj, dm4FileFullPath, tile_number)
             if TilePyramidObj is not None:
+                # The tile is being written: record the release (saved with the filter, which holds the pyramid).
+                shared.StampImportVersion(FilterObj)
                 yield TilePyramidObj
         finally:
             dm4data.close()

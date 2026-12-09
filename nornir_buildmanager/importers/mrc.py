@@ -729,6 +729,12 @@ class MRCImport:
                                        import_gains=import_gains)
         _mark_export_complete(LevelObj.FullPath, num_tiles, mrc_fullpath, CropBorder)
 
+        # Record the release that wrote these tiles. A run that wrote none (every tile already there, e.g. a volume
+        # exported before the completion marker existed) leaves the filter as it was.
+        tiles_written = crush_stats.tiles > 0 if crush_stats is not None else not tiles_present
+        if tiles_written and shared.StampImportVersion(filterObj):
+            (yield filterObj)
+
         if crush_params is not None and crush_stats is not None and crush_stats.tiles > 0:
             span = shared.CrushCodeSpan(crush_stats.code_histogram, ContrastCutoffs)
             if span is not None:

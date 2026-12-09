@@ -38,6 +38,7 @@ import nornir_shared.files as files
 import nornir_shared.prettyoutput as prettyoutput
 from nornir_shared.histogram import Histogram
 import nornir_shared.plot as plot
+from nornir_shared import release
 import nornir_pools
 from nornir_imageregistration import io_retry, noise_crush, tile_gains
 from nornir_imageregistration.files import mosaicfile
@@ -1157,6 +1158,26 @@ def SetLegacyGainFirstAttributes(filter_node: XElementWrapper, gains_checksum: s
     """
     setattr(filter_node, LEGACY_GAIN_FIRST_ATTRIB, '1')
     setattr(filter_node, LEGACY_GAINS_CHECKSUM_ATTRIB, gains_checksum)
+
+
+#: The nornir release (``VERSION``, e.g. ``1.7.47``) whose import last wrote tiles into the filter.
+IMPORT_VERSION_ATTRIB = 'ImportVersion'
+#: The umbrella git revision (full SHA, ``-dirty`` when the build packages had uncommitted changes) of that import.
+IMPORT_REVISION_ATTRIB = 'ImportRevision'
+
+
+def StampImportVersion(filter_node: XElementWrapper) -> bool:
+    """Record on the filter which nornir release this import wrote its tiles with; True if the filter changed.
+
+    Call it only when the import wrote or rewrote tiles in the filter, so a re-run that writes nothing leaves the
+    filter (and its VolumeData.xml) alone. The release is read once per process (``nornir_shared.release``).
+    """
+    found = release.GetNornirRelease('nornir_buildmanager')
+    changed = (filter_node.attrib.get(IMPORT_VERSION_ATTRIB) != found.version or
+               filter_node.attrib.get(IMPORT_REVISION_ATTRIB) != found.revision)
+    setattr(filter_node, IMPORT_VERSION_ATTRIB, found.version)  # the wrapper marks the node changed only on a change
+    setattr(filter_node, IMPORT_REVISION_ATTRIB, found.revision)
+    return changed
 
 
 def GainFirstAllowed(channel: ChannelNode) -> bool:

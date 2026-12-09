@@ -10,7 +10,7 @@ Created on Apr 15, 2013
 import shutil
 
 from nornir_buildmanager import metadatautils
-from nornir_buildmanager.importers import filenameparser
+from nornir_buildmanager.importers import filenameparser, shared
 from nornir_buildmanager.volumemanager import *
 import nornir_shared.files
 import nornir_shared.prettyoutput as prettyoutput
@@ -136,6 +136,7 @@ class SectionImage(object):
 
         prettyoutput.Log("Copying file: " + imageNode.FullPath)
         shutil.copy(filename, imageNode.FullPath)
+        shared.StampImportVersion(filterObj)  # every run copies the image again
 
         if addedBlock:
             return VolumeObj

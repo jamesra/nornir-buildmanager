@@ -729,6 +729,11 @@ class SerialEMIDocImport:
                 tile_reporter.update(i, element=os.path.basename(f), path=f)
             tile_reporter.complete()
 
+        # Record the release that wrote these tiles. A re-run that wrote none leaves the filter as it was.
+        if (image_conversion_required or (SourceToMissingTargetMap and Tileset.ImageMoveRequired)) and \
+                shared.StampImportVersion(filterObj):
+            yield filterObj
+
         # Display metadata for viewers (CodeHistogram, CrushDisplayMin/Max): from the conversion when every tile was
         # converted now, else from the existing level-1 tiles when the filter has none yet. Saved on the filter itself.
         if crush_params is not None and shared.UpdateFilterCodeHistogram(

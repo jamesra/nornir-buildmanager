@@ -33,7 +33,7 @@ Example:
 """
 
 from typing import cast
-from nornir_buildmanager.importers import GetFlipList, filenameparser
+from nornir_buildmanager.importers import GetFlipList, filenameparser, shared
 from nornir_buildmanager.operations.tile import VerifyTiles
 from nornir_buildmanager.volumemanager import *
 import nornir_imageregistration
@@ -238,6 +238,8 @@ class PMGImport(object):
             imageSize.append((Width, Height))
 
         nornir_imageregistration.ConvertImagesInDict(InputTileToOutputTile, Flip=False, OutputBpp=TargetBpp)
+        if InputTileToOutputTile:
+            shared.StampImportVersion(filterObj)  # the release that wrote these tiles
 
         if not os.path.exists(transformObj.FullPath):
             mosaicfile.MosaicFile.Write(transformObj.FullPath, PngTiles, Flip=Flip, ImageSize=imageSize)
