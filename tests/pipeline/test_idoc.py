@@ -13,6 +13,7 @@ import shutil
 
 import nornir_shared
 import nornir_buildmanager
+import nornir_buildmanager.exceptions
 import nornir_buildmanager.importers.idoc as idoc
 import nornir_buildmanager.importers.serialemlog as serialemlog
 import nornir_imageregistration.files.stosfile as stosfile
@@ -626,7 +627,12 @@ class TestIDocBuild(IDocTest, StosRebuildHelper):
             # Copy output here to run IDocAlignTest
 
             self.RunCreateBlobFilter(Channels="TEM", Filter="Leveled", Levels="8,16,%d" % (BruteLevel))
-            self.RunAlignSections(Channels="TEM", Filters="Blob", Levels=BruteLevel, Center=693)
+            # These sections are about 485 px on their shorter side at downsample 16, so the pairs register at Blob
+            # level 8 (James, q001270) and every pose there weighs under 3 (1.68-2.80 on 2026-12-08; two pairs reached
+            # 3.0 and 3.1 at 16), so AlignSections stops after writing them (James, q001269). The test goes on from
+            # the written .stos files to exercise the later stages, as test_pmg does.
+            with self.assertRaises(nornir_buildmanager.exceptions.AllBrutePosesAmbiguousError):
+                self.RunAlignSections(Channels="TEM", Filters="Blob", Levels=BruteLevel, Center=693)
 
             self.RunAssembleStosOverlays(Group="StosBrute", Downsample=BruteLevel, StosMap='PotentialRegistrationChain')
             self.RunSelectBestRegistrationChain(Group="StosBrute", Downsample=BruteLevel,

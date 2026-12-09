@@ -170,10 +170,12 @@ def test_finish_moves_staged_file_and_records_checksums(tmp_path: Path) -> None:
     node.FullPath = str(output)
     job = mock.Mock()
     job.staging_path = str(staging)
+    job.downsample = 16  # finish records the level the pair registered at (q001270)
     group = mock.Mock()
     control, mapped = mock.Mock(), mock.Mock()
     prepared = block_mod.BrutePairPrepared(stos_node=node, action=block_mod.BrutePairAction.COMPUTE, job=job)
     assert block_mod.finish_filter_to_filter_brute_registration(group, prepared, control, mapped) is node
+    assert node.BruteDownsample == 16.0
     assert output.read_text() == 'staged'
     assert not staging.exists()
     node.ResetChecksum.assert_called_once()

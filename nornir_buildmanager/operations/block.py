@@ -947,6 +947,44 @@ def registration_image_size_error(image_node: ImageNode, downsample: float) -> s
             f"outside the pipeline")
 
 
+#: Shortest side, in pixels, a section's image needs at the StosGroup's level for StosBrute to register it there.
+#: A smaller pair registers at a finer existing level and its pose is scaled back to the group's level (James,
+#: q001270 "auto-finer": RC2_4Square sections were about 122 px wide at downsample 64 and a pair registered
+#: wrongly; downsample 16 fixed it).
+STOS_BRUTE_MIN_SECTION_PX: int = 512
+
+
+def _existing_image_levels(filter_node: FilterNode) -> set[float]:
+    """Downsample levels at which ``filter_node``'s ImageSet records an image (metadata only)."""
+    if not filter_node.HasImageset:
+        return set()
+    return {float(level.Downsample) for level in filter_node.Imageset.Levels if level.find('Image') is not None}
+
+
+def choose_brute_registration_downsample(control_filter: FilterNode, mapped_filter: FilterNode,
+                                         control_image: ImageNode, mapped_image: ImageNode,
+                                         requested: float) -> float:
+    """The level to brute-register a pair at, one for both sections (q001270).
+
+    ``requested`` (the StosGroup's level) when both images are at least :data:`STOS_BRUTE_MIN_SECTION_PX` on their
+    shorter side there. Otherwise the coarsest finer level both filters have an image at where the smaller
+    section reaches that size, or the finest such level when none does; ``requested`` when there is no finer level.
+    Sizes come from the images' recorded Dimensions, scaled to each level.
+    """
+    requested = float(requested)
+    shortest = min(min(int(v) for v in control_image.Dimensions), min(int(v) for v in mapped_image.Dimensions))
+    if shortest >= STOS_BRUTE_MIN_SECTION_PX:
+        return requested
+    finer = sorted((level for level in _existing_image_levels(control_filter) & _existing_image_levels(mapped_filter)
+                    if level < requested), reverse=True)
+    if not finer:
+        return requested
+    for level in finer:
+        if shortest * requested / level >= STOS_BRUTE_MIN_SECTION_PX:
+            return level
+    return finer[-1]
+
+
 def prepare_filter_to_filter_brute_registration(
         stos_group: nornir_buildmanager.volumemanager.StosGroupNode,
         control_filter: nornir_buildmanager.volumemanager.FilterNode,
@@ -1034,6 +1072,22 @@ def prepare_filter_to_filter_brute_registration(
                                                    f"missing and could not be made (see the error above)")
         return None
 
+    group_downsample = float(stos_group.Downsample)  # type: ignore[arg-type]
+    if (stosNode is not None and os.path.exists(stosNode.FullPath)
+            and not all('Dimensions' in image.attrib for image in (ControlImageNode, MappedImageNode))):
+        # Kept as it is: deciding its level would read image headers on every run (no standing I/O).
+        return BrutePairPrepared(stos_node=stosNode, action=BrutePairAction.CURRENT)
+    registration_downsample = choose_brute_registration_downsample(control_filter, mapped_filter, ControlImageNode,
+                                                                   MappedImageNode, group_downsample)
+    if stosNode is not None and os.path.exists(stosNode.FullPath):
+        # A transform without a recorded level was registered at the group's level (or is a manual copy).
+        recorded = stosNode.BruteDownsample
+        recorded = group_downsample if recorded is None else recorded
+        if recorded != registration_downsample and stos_group.PathToManualTransform(stosNode.FullPath) is None:
+            stosNode.Clean(f"Registered at downsample {recorded:g}; this pair now registers at downsample "
+                           f"{registration_downsample:g} (q001270)")
+            stosNode = None
+
     if stosNode is None:
         stosNode = stos_group.CreateStosTransformNode(control_filter, mapped_filter, output_type, output_path)
 
@@ -1080,10 +1134,43 @@ def prepare_filter_to_filter_brute_registration(
     # A Blob image rescaled to half size registered with weight 1.88 and only the ambiguous-pose warning
     # (Docs RC, 2026-12-06). Only pairs about to be computed are checked: a replaced or rescaled input image
     # changes its file size, so AreStosInputImagesOutdated has already made its pair stale (q001067).
-    for image_node in (ControlImageNode, MappedImageNode, ControlMaskImageNode, MappedMaskImageNode):
+    checked: list[tuple[ImageNode | None, float]] = [(node, group_downsample) for node in
+                                                     (ControlImageNode, MappedImageNode, ControlMaskImageNode,
+                                                      MappedMaskImageNode)]
+    # Images the pair registers on: the group's level, or a finer one for small sections (q001270).
+    reg_control, reg_mapped = ControlImageNode, MappedImageNode
+    reg_control_mask, reg_mapped_mask = ControlMaskImageNode, MappedMaskImageNode
+    if registration_downsample != group_downsample:
+        try:
+            (reg_control, reg_control_mask) = GetOrCreateRegistrationImageNodes(
+                control_filter, registration_downsample, get_mask=use_masks, logger=logger)
+            (reg_mapped, reg_mapped_mask) = GetOrCreateRegistrationImageNodes(
+                mapped_filter, registration_downsample, get_mask=use_masks, logger=logger)
+        except MissingMaskError:
+            raise
+        except NornirUserException as e:
+            _log_skipped_brute_pair(logger, pair_name, str(e))
+            stosNode.Clean("StosBrute skipped the pair: an input image could not be made")  # no .stos file yet
+            return None
+        if reg_control is None or reg_mapped is None:
+            side = 'control' if reg_control is None else 'mapped'
+            _log_skipped_brute_pair(logger, pair_name, f"the {side} image at downsample {registration_downsample:g} "
+                                                       f"is missing and could not be made (see the error above)")
+            stosNode.Clean("StosBrute skipped the pair: an input image could not be made")  # no .stos file yet
+            return None
+        checked += [(node, registration_downsample) for node in
+                    (reg_control, reg_mapped, reg_control_mask, reg_mapped_mask)]
+        shortest = min(min(int(v) for v in ControlImageNode.Dimensions),
+                       min(int(v) for v in MappedImageNode.Dimensions))
+        logger.info("StosBrute %s: the smaller section is %d px on its shorter side at downsample %g (under %d, "
+                    "q001270); registering at downsample %g and scaling the pose to %g",
+                    pair_name, shortest, group_downsample, STOS_BRUTE_MIN_SECTION_PX, registration_downsample,
+                    group_downsample)
+
+    for image_node, level in checked:
         if image_node is None:  # an Element with no children is falsy, so test for None
             continue
-        size_error = registration_image_size_error(image_node, stos_group.Downsample)  # type: ignore[arg-type]
+        size_error = registration_image_size_error(image_node, level)
         if size_error is not None:
             _log_skipped_brute_pair(logger, pair_name, size_error)
             stosNode.Clean("StosBrute skipped the pair: an input image has the wrong size")  # no .stos file yet
@@ -1096,22 +1183,31 @@ def prepare_filter_to_filter_brute_registration(
                                                     pixel_spacing_overrides, logger)
     control_mask_path = ControlMaskImageNode.FullPath if ControlMaskImageNode is not None else None
     mapped_mask_path = MappedMaskImageNode.FullPath if MappedMaskImageNode is not None else None
-    if use_masks and (control_mask_path is None or mapped_mask_path is None):
+    reg_control_mask_path = reg_control_mask.FullPath if reg_control_mask is not None else None
+    reg_mapped_mask_path = reg_mapped_mask.FullPath if reg_mapped_mask is not None else None
+    if use_masks and (control_mask_path is None or mapped_mask_path is None
+                      or reg_control_mask_path is None or reg_mapped_mask_path is None):
         raise MissingMaskError(f"StosBrute {os.path.basename(stosNode.FullPath)}: no Assemble mask")
 
+    finer = registration_downsample != group_downsample
     job = stos_brute_pairs.StosBrutePairJob(
         pair_name=os.path.basename(stosNode.FullPath),
         output_stos_path=stosNode.FullPath,
-        target_image_path=ControlImageNode.FullPath,  # type: ignore[union-attr]
-        source_image_path=MappedImageNode.FullPath,  # type: ignore[union-attr]
-        target_mask_path=control_mask_path,
-        source_mask_path=mapped_mask_path,
-        downsample=stos_group.Downsample,  # type: ignore[arg-type]
+        target_image_path=reg_control.FullPath,
+        source_image_path=reg_mapped.FullPath,
+        target_mask_path=reg_control_mask_path,
+        source_mask_path=reg_mapped_mask_path,
+        downsample=registration_downsample if finer else stos_group.Downsample,  # type: ignore[arg-type]
         method=method,
         angle_search_range=angle_search_range,
         test_for_flip=test_for_flip,
         warped_scale=warped_scale,
         staging_path=stosNode.FullPath + staging_suffix if staging_suffix else None,
+        output_downsample=group_downsample if finer else None,
+        output_target_image_path=ControlImageNode.FullPath if finer else None,
+        output_source_image_path=MappedImageNode.FullPath if finer else None,
+        output_target_mask_path=control_mask_path if finer else None,
+        output_source_mask_path=mapped_mask_path if finer else None,
     )
     return BrutePairPrepared(stos_node=stosNode, action=BrutePairAction.COMPUTE, job=job)
 
@@ -1129,6 +1225,8 @@ def finish_filter_to_filter_brute_registration(
     # The caller records the new pose's angle and weight; a manual copy has none.
     stosNode.BruteAngle = None
     stosNode.BruteWeight = None
+    # The level the pose was registered at, so the next run keeps it only while it would pick the same (q001270).
+    stosNode.BruteDownsample = float(job.downsample) if job is not None else None
 
     # Load and save the stos file to ensure the transform doesn't have the original Ir-Tools floating point string representation which
     # have identical values but different checksums from the Python stos file objects %g representation
@@ -1606,6 +1704,9 @@ def _stos_brute_pairs(Parameters: dict, pair_tasks: list[_BrutePairTask], mappin
             try:
                 result = future.result()
                 _publish(task, prepared)
+                # A timed save may have run since this pair was submitted: without this, a pair published after
+                # it was never saved and lost its checksum and pose (BruteOnly test, pairs slower than the interval).
+                unsaved = True
             except Exception as e:  # noqa: BLE001 - registration errors are arbitrary; reported with the pair
                 Logger.error("StosBrute failed for pair %s: %s", pair_name, e)
                 prettyoutput.LogErr(f"StosBrute failed for pair {pair_name}: {e}")

@@ -60,6 +60,13 @@ class StosBrutePairJob:
     #: Write here instead of ``output_stos_path``; the main process renames it when it
     #: publishes the pair, so a crash never leaves an output .stos without metadata.
     staging_path: str | None = None
+    #: Set when the pair registers at a finer level than its StosGroup (q001270): the .stos is
+    #: scaled to ``output_downsample`` and names these images, the group's level, instead.
+    output_downsample: float | None = None
+    output_target_image_path: str | None = None
+    output_source_image_path: str | None = None
+    output_target_mask_path: str | None = None
+    output_source_mask_path: str | None = None
 
 
 class StosBrutePairError(RuntimeError):
@@ -168,6 +175,8 @@ def run_stos_brute_pair(job: StosBrutePairJob) -> StosBrutePairResult:
                             job.target_mask_path,
                             job.source_mask_path,
                             PixelSpacing=job.downsample)
+    if job.output_downsample is not None and float(job.output_downsample) != float(job.downsample):
+        stos = scale_stos_to_output_level(stos, job)
 
     write_path = job.staging_path if job.staging_path is not None else job.output_stos_path
     stos.Save(write_path)
@@ -183,6 +192,26 @@ def run_stos_brute_pair(job: StosBrutePairJob) -> StosBrutePairResult:
                                pid=os.getpid(),
                                gpu_pool_bytes=gpu_pool_bytes,
                                **_alignment_summary(alignment))
+
+
+def scale_stos_to_output_level(stos: nornir_imageregistration.StosFile,
+                               job: StosBrutePairJob) -> nornir_imageregistration.StosFile:
+    """Scale a pose registered at ``job.downsample`` to ``job.output_downsample`` and point it at that level's images.
+
+    Used when a small section registers at a finer level than its StosGroup (q001270), so the group keeps one
+    level and the stages that read it do not change. Reads only the output images' headers.
+    """
+    assert job.output_downsample is not None and job.output_target_image_path is not None \
+        and job.output_source_image_path is not None
+    # AlignmentRecord.ToStos records (width, height); ChangeTransformPixelSpacing indexes the four-value form.
+    for name in ('ControlImageDim', 'MappedImageDim'):
+        dims = getattr(stos, name)
+        if dims is not None and len(dims) == 2:
+            setattr(stos, name, [1.0, 1.0, float(dims[0]), float(dims[1])])
+    return stos.ChangeTransformPixelSpacing(job.downsample, job.output_downsample,  # type: ignore[arg-type]
+                                            job.output_target_image_path, job.output_source_image_path,
+                                            job.output_target_mask_path, job.output_source_mask_path,
+                                            create_copy=True)
 
 
 def _alignment_summary(alignment: Any) -> dict[str, Any]:

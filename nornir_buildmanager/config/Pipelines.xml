@@ -2024,7 +2024,7 @@
                       required="False"/>
             <Argument flag="-Downsample" dest="StosBruteDownsample"
                       type="int"
-                      help="Amount to downsample input images before attempting alignment.  Images are padded to the next power of two for the FFT.  Large images, roughly greater than 2048x2048, can be very slow."
+                      help="Amount to downsample input images before attempting alignment.  Images are padded to the next power of two for the FFT.  Large images, roughly greater than 2048x2048, can be very slow.  A pair whose smaller section is under 512 px on its shorter side at this level registers at the coarsest finer level both sections have where it reaches 512 px (else the finest), and the result is scaled back into this level's group."
                       required="True"/>
             <Argument flag="-OutputStosMap" default="PotentialRegistrationChain"
                       dest="OutputStosMap" type="str" help="Name assigned to generated stos map."

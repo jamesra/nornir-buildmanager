@@ -29,6 +29,7 @@ from xml.etree import ElementTree
 
 import pytest
 from nornir_buildmanager import build
+from nornir_buildmanager.exceptions import AllBrutePosesAmbiguousError
 
 pytestmark = pytest.mark.needs_data
 
@@ -59,6 +60,21 @@ def _chain_stages(chain: list[str]) -> list[str]:
 
 def _run(volume_dir: str, chain: list[str], *options: str) -> None:
     build.Execute([volume_dir, '-debug', '-computational_library', 'numpy', *options, *chain])
+
+
+def _run_temalign(volume_dir: str, stop_after: str | None = None) -> None:
+    """Run TEMAlign, going on past AlignSections' all-ambiguous stop from the .stos files it wrote.
+
+    Both brute pairs of these three crushed sections are ambiguous (weight < 3) at downsample 64 (2.03, 2.07) and at
+    the finer downsample 16 that q001270 picks for their 121 px sections (1.71, 1.94), so AlignSections stops the
+    run after writing them (James, q001269), on every run, since the kept pairs' weights are recorded. The test
+    checks the VikingXML exports, so it goes on from AssembleStosOverlays, as test_pmg does.
+    """
+    chain = _script_chain('TEMAlign.sh', volume_dir)
+    with pytest.raises(AllBrutePosesAmbiguousError):
+        _run(volume_dir, chain, '-stop-after', 'AlignSections')
+    _run(volume_dir, chain, '-start-at', 'AssembleStosOverlays#1',
+         *(('-stop-after', stop_after) if stop_after is not None else ()))
 
 
 def _read_outputs(volume_dir: str) -> dict[str, str]:
@@ -131,7 +147,7 @@ def test_one_build_and_align_writes_final_vikingxml(volume_dir: str) -> None:
     _run(volume_dir, _script_chain('TEMBuildQuantized.sh', volume_dir))
 
     # Reviewing the pairs in Viking before building the volume.
-    _run(volume_dir, _script_chain('TEMAlign.sh', volume_dir), '-stop-after', 'RefineSectionAlignment#2')
+    _run_temalign(volume_dir, stop_after='RefineSectionAlignment#2')
     assert os.path.exists(os.path.join(volume_dir, 'Grid32.VikingXML')), \
         'TEMAlign -stop-after RefineSectionAlignment#2 did not write Grid32.VikingXML'
     assert not os.path.exists(os.path.join(volume_dir, 'SliceToVolume.VikingXML'))
@@ -140,7 +156,7 @@ def test_one_build_and_align_writes_final_vikingxml(volume_dir: str) -> None:
     first = _read_outputs(volume_dir)
 
     _run(volume_dir, _script_chain('TEMBuildQuantized.sh', volume_dir))
-    _run(volume_dir, _script_chain('TEMAlign.sh', volume_dir))
+    _run_temalign(volume_dir)
     second = _read_outputs(volume_dir)
 
     assert 'ChannelToVolume' in first['SliceToVolume.VikingXML']

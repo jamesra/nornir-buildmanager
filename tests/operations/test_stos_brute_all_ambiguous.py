@@ -6,6 +6,7 @@ Docs RC (prod-1.7.43): a fresh RC2_4Square copy brute-registered 694->693 at -80
 from __future__ import annotations
 
 import concurrent.futures
+import itertools
 import logging
 import os
 from pathlib import Path
@@ -160,6 +161,33 @@ def test_a_pair_without_an_ambiguous_pose_keeps_the_run_going(tmp_path: Path, ot
     tasks = [_task(0, 694, 693), _task(1, 695, 694)]
     prepared = [_computed(tmp_path, '694-693'), other]
     _run(tasks, prepared, _group(tmp_path), {'694-693': (-80.0, 1.88)})
+
+
+def test_a_pair_published_after_a_timed_save_is_saved_again(tmp_path: Path) -> None:
+    """A timed save between submitting and publishing a pair must not leave that pair unsaved (q001270 testing).
+
+    The finer brute level made SliceToSliceRegistrationBruteOnlyTest's pairs slower than the 15 s save interval;
+    the last pair then kept no checksum or pose in VolumeData.xml.
+    """
+    tasks, prepared, poses = _docs_rc_run(tmp_path)
+    tasks, prepared = tasks[:2], prepared[:2]
+    poses = {name: (angle, 4.5) for name, (angle, _w) in poses.items()}
+    executor = _PoseExecutor(poses)
+    executor.max_in_flight = 2  # both pairs are submitted before the first is published
+    # The clock passes the save interval once: the first publish saves, the second comes within the interval.
+    clock = itertools.chain([0.0], itertools.repeat(100.0))
+    weights_at_last_save: list = []
+    with mock.patch.object(block_mod, 'prepare_filter_to_filter_brute_registration', side_effect=prepared), \
+            mock.patch.object(block_mod, 'finish_filter_to_filter_brute_registration', side_effect=_finish), \
+            mock.patch.object(block_mod.nornir_buildmanager.volumemanager.stosgroupnode.StosGroupNode,
+                              'GenerateStosFilename', side_effect=lambda c, m: f'{m.FullPath}.stos'), \
+            mock.patch.object(block_mod, 'report_stos_work_progress'), \
+            mock.patch.object(block_mod.time, 'monotonic', side_effect=lambda: next(clock)):
+        for _saved in block_mod._stos_brute_pairs({}, tasks, len(tasks), _group(tmp_path), _LOG_POLAR,
+                                                  mock.Mock(spec=logging.Logger), executor,
+                                                  save_interval_seconds=15.0):
+            weights_at_last_save = [p.stos_node.BruteWeight for p in prepared]
+    assert weights_at_last_save == [4.5, 4.5], "the last save must follow the last published pair"
 
 
 def test_no_chosen_pairs_does_not_raise_ambiguity(tmp_path: Path) -> None:
