@@ -59,7 +59,6 @@ def creation_rules(
     downsample: int | None = None,
     exporter: str | None = None,
     max_texture: int | None = None,
-    min_process_pixels: int | None = None,
     include_off_edge: bool = False,
     channels: str | None = None,
     filters: str | None = None,
@@ -69,7 +68,7 @@ def creation_rules(
     """The exporter parameters that decide which samples exist and what each looks like.
 
     Run-time settings (worker counts, scratch folders, QA overlays, force/update modes) and the annotation source are
-    not rules: changing them does not change what a sample is.
+    not rules: changing them does not change what a sample is. Neither is ``-MinProcessPixels``, which no exporter reads.
     """
     exporter_name = (exporter or "tiled").strip().lower()
     return {
@@ -78,7 +77,6 @@ def creation_rules(
         "exporter": exporter_name,
         "geometry_version": geometry_version_for(exporter_name),
         "max_texture": int(max_texture) if max_texture else DEFAULT_MAX_TEXTURE,
-        "min_process_pixels": 16 if min_process_pixels is None else int(min_process_pixels),
         "include_off_edge": bool(include_off_edge),
         "channels": channels or "TEM",
         "filters": filters or "Leveled",
@@ -91,6 +89,11 @@ def rules_fingerprint(rules: Mapping[str, Any]) -> str:
     """12 hex digits of the digest of ``rules``; equal rules give equal fingerprints whatever their key order."""
     encoded = json.dumps(dict(rules), sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()[:12]
+
+
+def legacy_rules_fingerprint(rules: Mapping[str, Any]) -> str:
+    """The fingerprint sets made before q001271 recorded for ``rules``: with ``min_process_pixels`` at 16."""
+    return rules_fingerprint({**rules, "min_process_pixels": 16})
 
 
 def read_training_set_info(output_path: str | os.PathLike[str]) -> dict[str, Any] | None:
@@ -159,7 +162,9 @@ def plan_training_set_info(
             raise NornirUserException(f"the parent set {parent} must be an earlier set than {wanted}")
 
     old_fingerprint = existing.get("creation_rules_fingerprint") if existing else None
-    if wanted and existing_version and old_fingerprint and old_fingerprint != fingerprint:
+    # q001271 (James, drop-compatible): older sets fingerprinted min_process_pixels=16; accept that form, nothing else.
+    accepted = (fingerprint, legacy_rules_fingerprint(rules))
+    if wanted and existing_version and old_fingerprint and old_fingerprint not in accepted:
         same_number = (
             SET_VERSION_RE.match(existing_version) is not None
             and parse_set_version(wanted)[0] == parse_set_version(existing_version)[0]
@@ -222,7 +227,6 @@ def _plan_from_arguments(**kwargs: Any) -> dict[str, Any] | None:
         downsample=kwargs.get("Downsample"),
         exporter=kwargs.get("Exporter"),
         max_texture=kwargs.get("MaxTexture"),
-        min_process_pixels=kwargs.get("MinProcessPixels"),
         include_off_edge=bool(kwargs.get("IncludeOffEdge")),
         channels=kwargs.get("Channels"),
         filters=kwargs.get("Filters"),

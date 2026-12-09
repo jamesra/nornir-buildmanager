@@ -92,7 +92,45 @@ def test_the_rules_defaults_match_the_pipelines_own_defaults() -> None:
     assert rules["exporter"] == defaults["Exporter"]
     assert rules["downsample"] == int(defaults["Downsample"])
     assert rules["pad"] == float(defaults["Pad"])
-    assert rules["min_process_pixels"] == int(defaults["MinProcessPixels"])
+
+
+def test_min_process_pixels_is_not_a_creation_rule(tmp_path: Path) -> None:
+    """q001271: no exporter reads -MinProcessPixels, so it does not change a new set's fingerprint."""
+    WriteTrainingSetInfo(**export(tmp_path, SetVersion="v2"))
+    record = sidecar(tmp_path)
+    assert "min_process_pixels" not in record["creation_rules"]
+
+    CheckTrainingSet(**export(tmp_path, SetVersion="v2.1", MinProcessPixels=64))
+    WriteTrainingSetInfo(**export(tmp_path, SetVersion="v2.1", MinProcessPixels=64))
+
+    assert sidecar(tmp_path)["creation_rules_fingerprint"] == record["creation_rules_fingerprint"]
+
+
+def _write_pre_q001271_sidecar(tmp_path: Path, set_version: str, min_process_pixels: int) -> None:
+    """A sidecar as written before q001271: ``min_process_pixels`` in the rules and in the fingerprint."""
+    rules = {**creation_rules(structure_type_ids=[1, 3]), "min_process_pixels": min_process_pixels}
+    record = {"set_version": set_version, "creation_rules": rules, "creation_rules_fingerprint": rules_fingerprint(rules)}
+    (tmp_path / SIDECAR_FILENAME).write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_revision_of_a_set_fingerprinted_with_the_old_default_is_allowed(tmp_path: Path) -> None:
+    _write_pre_q001271_sidecar(tmp_path, "v2", 16)
+
+    CheckTrainingSet(**export(tmp_path, SetVersion="v2.1"))
+    WriteTrainingSetInfo(**export(tmp_path, SetVersion="v2.1"))
+
+    record = sidecar(tmp_path)
+    assert record["set_version"] == "v2.1"
+    assert "min_process_pixels" not in record["creation_rules"]
+
+
+@pytest.mark.parametrize("min_process_pixels, pad", [(32, 1.0), (16, 3.0)])
+def test_any_other_old_fingerprint_is_still_refused(tmp_path: Path, min_process_pixels: int, pad: float) -> None:
+    """Only the old form with the default 16 and otherwise equal rules is accepted."""
+    _write_pre_q001271_sidecar(tmp_path, "v2", min_process_pixels)
+
+    with pytest.raises(NornirUserException, match="new set number"):
+        CheckTrainingSet(**export(tmp_path, SetVersion="v2.1", Pad=pad))
 
 
 def test_the_first_export_writes_the_sidecar_next_to_the_data(tmp_path: Path) -> None:
