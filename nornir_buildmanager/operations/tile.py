@@ -51,6 +51,7 @@ import nornir_buildmanager
 from nornir_buildmanager.volumemanager import *
 from nornir_buildmanager.exceptions import NornirUserException
 import nornir_buildmanager.templates
+from nornir_buildmanager.volumemanager import fs_checks
 from nornir_buildmanager.operations import histogram_cleanup
 from nornir_buildmanager.operations import crushlevels
 from nornir_buildmanager.validation import transforms, image
@@ -2629,9 +2630,14 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
                             f"Tileset tile file actual size did not match requested tile size or meta-data size.  Cleaning tileset and rebuilding at {tile_set_node.TileXDim}x{tile_set_node.TileYDim}")
                         tile_set_node.Clean("Tileset dimensions do not match requested tile size")
                         [added, tile_set_node] = GetOrCreateTilesetNode(tile_set_node)
-                else:
+                elif fs_checks.folder_is_confirmed_empty(LevelOne.FullPath, files_and_folders_only=True):
                     tile_set_node.Clean("Tileset empty")
                     [added, tile_set_node] = GetOrCreateTilesetNode(tile_set_node)
+                else:
+                    # One scan found no level-1 tile but a rescan found files: a share's listing came back empty or
+                    # ENOENT for a moment. Keep the tileset; the level-1 build below checks its tiles one by one.
+                    Logger.warning(f"Tileset level 1 {LevelOne.FullPath}: the first scan found no tile, a rescan "
+                                   "found files; keeping the tileset")
 
     tile_set_node.TileXDim = str(TileWidth)
     tile_set_node.TileYDim = str(TileHeight)

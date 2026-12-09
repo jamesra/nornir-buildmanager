@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import os
 import stat
+import time
+from collections.abc import Callable
 
 import nornir_shared.files
 
@@ -57,3 +59,29 @@ def folder_has_entry(path: str, files_and_folders_only: bool = False) -> bool:
         return False
 
     return nornir_shared.files.retry_transient_read(scan, path)
+
+
+#: Seconds to wait before each rescan that confirms a folder is empty. A CIFS listing can come back empty, or answer
+#: ENOENT, for a moment: RC1_Crush on storage2 (1.7.40 to 1.7.46) cleaned the full, served tilesets of sections 100, 177,
+#: 197 and 225 (4 of 252) as "Tileset empty". The mount caches directory data for up to 20 s (actimeo=20), so the
+#: rescans span longer than that. They cost time only when a folder looks empty.
+EMPTY_CONFIRM_DELAYS_S = (2.0, 10.0, 30.0)
+
+
+def folder_is_confirmed_empty(path: str, files_and_folders_only: bool = False,
+                              delays_s: tuple[float, ...] | None = None,
+                              sleep: Callable[[float], None] = time.sleep) -> bool:
+    """True only when *path* is missing or has no entry (:func:`folder_has_entry`) on every scan, one more than delays.
+
+    Use before deleting anything because a folder looks empty: one scan of a share is not proof. *delays_s* defaults
+    to :data:`EMPTY_CONFIRM_DELAYS_S`, read at call time.
+    """
+    for delay in (0.0, *(EMPTY_CONFIRM_DELAYS_S if delays_s is None else delays_s)):
+        if delay:
+            sleep(delay)
+        try:
+            if folder_has_entry(path, files_and_folders_only=files_and_folders_only):
+                return False
+        except FileNotFoundError:
+            pass
+    return True
