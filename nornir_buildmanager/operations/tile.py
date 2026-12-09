@@ -33,7 +33,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from collections.abc import Set as AbstractSet
 from collections.abc import Callable, Iterator
-from typing import Any, Iterable, Sequence, cast
+from typing import Any, Iterable, NoReturn, Sequence, cast
 
 from nornir_imageregistration.pillow_helpers import load_image_array
 
@@ -1592,6 +1592,24 @@ def RefreshCrushedTilePyramidLevel(tile_pyramid: Any, level: float, logger: logg
                 level, tile_pyramid.FullPath)
     tile_pyramid.GenerateLevels([level])
     return True
+
+
+def _raise_finest_level_short(pyramid: Any, level_dir: str, tile_names: frozenset[str]) -> NoReturn:
+    """Raise a ``RuntimeError`` saying the pyramid's finest level lacks tiles that only a re-import can restore.
+
+    Tiles found in any other level but not in *level_dir* are named. Listing the other levels costs I/O only here,
+    on the way to failing.
+    """
+    number_of_tiles = pyramid.NumberOfTiles
+    other_names: set[str] = set()
+    for level in pyramid.Levels:
+        if os.path.normcase(os.path.normpath(level.FullPath)) != os.path.normcase(os.path.normpath(level_dir)):
+            other_names.update(_image_basenames_in_dir(level.FullPath, pyramid.ImageFormatExt))
+    missing = sorted(other_names - tile_names)
+    named = f": {', '.join(missing[:10])}{' ...' if len(missing) > 10 else ''}" if missing else ""
+    raise RuntimeError(f"{level_dir} has {len(tile_names)} of the pyramid's {number_of_tiles} tiles{named}. "
+                       "No finer level can rebuild a missing tile here; re-import the section's missing tiles, "
+                       "then run the stage again.")
 
 
 def _count_tile_images(level_dir: str, image_ext: str) -> int:
@@ -3404,6 +3422,12 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
             break
         finer_level = PyramidNode.MoreDetailedLevel(PyramidLevels[0])
         if finer_level is None:
+            # An entry that is not a file (a folder with a tile's name) fails later with its own message.
+            if len(first_files) + len(first_others) < PyramidNode.NumberOfTiles:
+                # Nothing finer can rebuild a missing tile of the finest level. Fail now, cheaply, rather than
+                # re-validate every tile of every level on each run and still leave the pyramid short (James,
+                # q001017: fail once instead of re-walking every run).
+                _raise_finest_level_short(PyramidNode, first_dir, first_files)
             break
         prettyoutput.Log(f"{first_dir} has {len(first_files)} of {PyramidNode.NumberOfTiles} tiles"
                          + (f" and {len(first_others)} entries that are not files" if first_others else "")

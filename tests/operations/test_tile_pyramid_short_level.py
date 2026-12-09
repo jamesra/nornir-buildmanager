@@ -111,6 +111,23 @@ def test_building_a_coarse_level_starts_above_a_short_source_level(volume_dir: s
     assert _tiles(pyramid, 4) == _NAMES
 
 
+def test_a_short_finest_level_fails_naming_the_tile_to_reimport(volume_dir: str) -> None:
+    """Level 1 itself lacks a tile: the build fails at once, naming it, without rewriting the levels below (q001017)."""
+    pyramid = _pyramid(volume_dir)
+    os.remove(os.path.join(pyramid.FullPath, '001', '000.png'))
+    os.remove(os.path.join(pyramid.FullPath, '002', '000.png'))
+    level2 = {name: _md5(os.path.join(pyramid.FullPath, '002', name)) for name in _NAMES[1:]}
+
+    with pytest.raises(RuntimeError, match=r'3 of the pyramid.s 4 tiles: 000\.png.*re-import'):
+        tile_ops.BuildTilePyramids(PyramidNode=pyramid, Levels=[4])
+    with pytest.raises(RuntimeError, match='re-import'):
+        tile_ops._ensure_tile_level_on_disk(pyramid, 2, logging.getLogger(__name__))
+
+    assert {name: _md5(os.path.join(pyramid.FullPath, '002', name)) for name in _NAMES[1:]} == level2
+    assert _tiles(pyramid, 2) == _NAMES[1:]
+    assert _tiles(pyramid, 4) == _NAMES
+
+
 def test_changed_tile_is_rebuilt_in_the_levels_below(volume_dir: str) -> None:
     """A level-2 tile rebuilt from a new level-1 tile replaces the level-4 tile made from the old one."""
     pyramid = _pyramid(volume_dir)
