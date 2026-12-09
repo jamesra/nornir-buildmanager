@@ -113,15 +113,29 @@ def _write_pre_q001271_sidecar(tmp_path: Path, set_version: str, min_process_pix
     (tmp_path / SIDECAR_FILENAME).write_text(json.dumps(record), encoding="utf-8")
 
 
-def test_a_revision_of_a_set_fingerprinted_with_the_old_default_is_allowed(tmp_path: Path) -> None:
+def test_revisions_of_a_set_fingerprinted_with_the_old_default_keep_its_fingerprint(tmp_path: Path) -> None:
+    """A set and its revisions share one fingerprint, also for a set made before q001271."""
+    _write_pre_q001271_sidecar(tmp_path, "v2", 16)
+    parent = sidecar(tmp_path)
+
+    for revision in ("v2.1", "v2.2"):
+        CheckTrainingSet(**export(tmp_path, SetVersion=revision))
+        WriteTrainingSetInfo(**export(tmp_path, SetVersion=revision))
+
+        record = sidecar(tmp_path)
+        assert record["set_version"] == revision
+        assert record["creation_rules_fingerprint"] == parent["creation_rules_fingerprint"]
+        assert record["creation_rules"] == parent["creation_rules"]
+
+
+def test_a_new_set_number_after_an_old_set_gets_the_new_fingerprint(tmp_path: Path) -> None:
     _write_pre_q001271_sidecar(tmp_path, "v2", 16)
 
-    CheckTrainingSet(**export(tmp_path, SetVersion="v2.1"))
-    WriteTrainingSetInfo(**export(tmp_path, SetVersion="v2.1"))
+    WriteTrainingSetInfo(**export(tmp_path, SetVersion="v3"))
 
     record = sidecar(tmp_path)
-    assert record["set_version"] == "v2.1"
     assert "min_process_pixels" not in record["creation_rules"]
+    assert record["creation_rules_fingerprint"] == rules_fingerprint(record["creation_rules"])
 
 
 @pytest.mark.parametrize("min_process_pixels, pad", [(32, 1.0), (16, 3.0)])

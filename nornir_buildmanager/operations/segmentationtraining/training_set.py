@@ -162,14 +162,19 @@ def plan_training_set_info(
             raise NornirUserException(f"the parent set {parent} must be an earlier set than {wanted}")
 
     old_fingerprint = existing.get("creation_rules_fingerprint") if existing else None
-    # q001271 (James, drop-compatible): older sets fingerprinted min_process_pixels=16; accept that form, nothing else.
-    accepted = (fingerprint, legacy_rules_fingerprint(rules))
-    if wanted and existing_version and old_fingerprint and old_fingerprint not in accepted:
+    recorded_rules = dict(rules)
+    recorded_fingerprint = fingerprint
+    if wanted and existing_version and old_fingerprint and old_fingerprint != fingerprint:
         same_number = (
             SET_VERSION_RE.match(existing_version) is not None
             and parse_set_version(wanted)[0] == parse_set_version(existing_version)[0]
         )
-        if same_number:
+        # q001271 (James, drop-compatible): older sets fingerprinted min_process_pixels=16. Accept that form only, and
+        # keep it under the same set number so a set and its revisions share one fingerprint (equal hash: equal rules).
+        if same_number and old_fingerprint == legacy_rules_fingerprint(rules):
+            recorded_rules = {**rules, "min_process_pixels": 16}
+            recorded_fingerprint = old_fingerprint
+        elif same_number:
             raise NornirUserException(
                 f"The creation rules changed since set {existing_version} was started in {output_path} "
                 f"(fingerprint {old_fingerprint}, now {fingerprint}). A set number keeps one set of rules; "
@@ -199,8 +204,8 @@ def plan_training_set_info(
         "created_at": created if isinstance(created, str) else stamp,
         "updated_at": stamp,
         "generator": _generator(),
-        "creation_rules": dict(rules),
-        "creation_rules_fingerprint": fingerprint,
+        "creation_rules": recorded_rules,
+        "creation_rules_fingerprint": recorded_fingerprint,
         "source": dict(source or {}),
         "description": text,
     }
