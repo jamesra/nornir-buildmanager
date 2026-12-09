@@ -765,8 +765,12 @@ class SerialEMIDocImport:
             mosaicfile.MosaicFile.Write(SupertilePath, Entries=Tileset.GetPositionsForTargets(), Flip=not Flip,
                                         ImageSize=IDocData.ImageSize, Downsample=1)
 
-            # Sometimes files fail to convert, when this occurs remove them from the .mosaic
-            if image_conversion_required:
+            # Sometimes files fail to convert, when this occurs remove them from the .mosaic. The check re-reads every
+            # tile, so it is skipped when the crush reports every tile written (a failed crush raises or is not
+            # counted). Re-reading a tile just written over CIFS can block for hours: RC2-v2 1434 on storage2,
+            # 2026-12-09, EAGAIN then a read hang of 1 h 54 min on a tile this import had just written.
+            crush_wrote_all = crush_stats is not None and crush_stats.tiles == len(SourceToMissingTargetMap)
+            if image_conversion_required and not crush_wrote_all:
                 MFile = mosaicfile.MosaicFile.Load(SupertilePath)
                 if MFile.RemoveInvalidMosaicImages(LevelObj.FullPath):
                     MFile.Save(SupertilePath)
