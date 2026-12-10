@@ -59,7 +59,7 @@ import nornir_shared.plot as plot
 import nornir_pools
 
 import nornir_imageregistration
-from nornir_imageregistration import image_stats, io_retry
+from nornir_imageregistration import image_stats, io_retry, tile_shading
 from nornir_imageregistration.files import mosaicfile
 from nornir_imageregistration.mosaic import Mosaic
 
@@ -588,6 +588,9 @@ class SerialEMIDocImport:
             filterObj.BitsPerPixel = crush_params.bits
             shared.SetFilterCrushAttributes(filterObj, crush_params, gain_first=gain_first,
                                             gains_checksum=None if import_gains is None else import_gains.checksum)
+            # Within-tile shading measured with the gains (gain-first imports): logged and recorded before any tile
+            # is written, so each tile written below carries it in its nornir_shade chunk.
+            shared.RecordImportShading(filterObj, import_gains, logger)
             yield filterObj
         else:
             filterObj.SetContrastValues(FilterMin, FilterMax, Gamma)
@@ -680,7 +683,9 @@ class SerialEMIDocImport:
                 crush_stats = shared.CrushTiles(SourceToMissingTargetMap, crush_params, flip=Flip,
                                                 progress_name=tile_progress_name,
                                                 progress_task_key=tile_progress_key,
-                                                source_gains=source_gains)
+                                                source_gains=source_gains,
+                                                shade_text=tile_shading.shade_chunk_text_from_attributes(
+                                                    filterObj.attrib))
                 span = None if crush_stats is None else shared.CrushCodeSpan(crush_stats.code_histogram,
                                                                              ContrastCutoffs)
                 if span is not None:
@@ -741,8 +746,8 @@ class SerialEMIDocImport:
                 image_ext=OutputImageExt):
             yield filterObj
 
-        # Within-tile shading measured with the gains (gain-first imports): logged, and recorded on crushed filters.
-        if shared.RecordImportShading(filterObj, import_gains, logger):
+        # Within-tile shading of legacy gain-first imports: logged only (crushed filters recorded it above).
+        if crush_params is None and shared.RecordImportShading(filterObj, import_gains, logger):
             yield filterObj
 
         # A one-time migration used to live here: for volumes whose path contained the

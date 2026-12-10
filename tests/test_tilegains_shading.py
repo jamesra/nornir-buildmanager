@@ -45,6 +45,16 @@ class _Level(SimpleNamespace):
     pass
 
 
+class _Filter(SimpleNamespace):
+    """A filter node whose TileGains* / TileShading* attribute assignments land in ``attrib``, as on an XML node."""
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name.startswith(('TileGains', 'TileShading')):
+            self.attrib[name] = value
+        else:
+            super().__setattr__(name, value)
+
+
 class _Pyramid:
     def __init__(self, root: str):
         self.Levels = [_Level(Downsample=d, FullPath=os.path.join(root, f'{d:03d}')) for d in LEVELS]
@@ -82,8 +92,8 @@ def _volume(root: str, shade_terms=RAMP, grid: int = GRID) -> tuple[SimpleNamesp
     mosaic_path = os.path.join(root, 'Stage.mosaic')
     mosaic.SaveToMosaicFile(mosaic_path)
     transform = SimpleNamespace(Name='Stage', attrib={'Checksum': 'abc'}, FullPath=mosaic_path)
-    filter_node = SimpleNamespace(Name='Raw8', attrib=PARAMS.to_attributes(), FullPath=root, HasTilePyramid=True,
-                                  TilePyramid=pyramid)
+    filter_node = _Filter(Name='Raw8', attrib=PARAMS.to_attributes(), FullPath=root, HasTilePyramid=True,
+                          TilePyramid=pyramid)
     return transform, filter_node
 
 
@@ -177,7 +187,7 @@ def test_a_legacy_filter_records_no_field(volume):
     transform, filter_node = volume
     filter_node.attrib = {'MinIntensityCutoff': '0', 'MaxIntensityCutoff': '255'}
     assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
-    assert not any(key.startswith('TileShading') for key in vars(filter_node))
+    assert not any(key.startswith('TileShading') for key in filter_node.attrib)
 
 
 def test_the_quantum_is_the_level_1_step_with_or_without_the_level_rule():
@@ -398,7 +408,9 @@ def test_the_record_carries_the_mean_code_and_the_flag_follows_it(volume):
 
 
 def _shading(filter_node: SimpleNamespace) -> dict[str, str]:
-    return {k: v for k, v in filter_node.attrib.items() if k.startswith('TileShading')}
+    """The recorded field (without the marker that the tiles carry it in their chunks)."""
+    return {k: v for k, v in filter_node.attrib.items()
+            if k.startswith('TileShading') and k != tilegains.SHADE_CHUNK_ATTRIB}
 
 
 def test_a_record_from_before_the_rule_is_re_measured_once_for_its_mean_code(volume):
@@ -525,3 +537,20 @@ def test_tilegains_builds_a_missing_requested_level():
         assert _level_tiles(filter_node, 4) == GRID * GRID
         assert 'TileGainsChecksum' in filter_node.attrib
         assert filter_node.attrib['TileShadingTiles'] == str(GRID * GRID)
+
+
+def test_tilegains_writes_the_field_into_every_tile_with_its_gain(volume):
+    """One rewrite per tile carries the gain and the nornir_shade chunk (James, q001411); a rerun writes nothing."""
+    transform, filter_node = volume
+    assert tilegains.TileGains(transform, filter_node, Downsample=1) is filter_node
+    text = tile_shading.shade_chunk_text_from_attributes(filter_node.attrib)
+    assert text is not None and tile_shading.ShadeChunk.from_text(text).flagged
+    for level in filter_node.TilePyramid.Levels:
+        for name in sorted(os.listdir(level.FullPath)):
+            path = os.path.join(level.FullPath, name)
+            with tilegains.Image.open(path) as im:
+                assert getattr(im, 'text', {})[tile_shading.SHADE_PNG_TEXT_KEY] == text, path
+            assert tile_gains.read_gain_png(path) is not None
+    assert filter_node.attrib[tilegains.SHADE_CHUNK_ATTRIB] == tile_shading.shade_chunk_checksum(text)
+    with mock.patch.object(tile_gains, 'stamp_gain_png', side_effect=AssertionError('separate gain write')):
+        assert tilegains.TileGains(transform, filter_node, Downsample=1) is None

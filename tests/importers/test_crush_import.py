@@ -18,7 +18,7 @@ from nornir_buildmanager.importers import shared
 from nornir_buildmanager.importers.mrc import MRCImport
 from nornir_buildmanager.operations.pruneobj import PruneObj
 from nornir_buildmanager.volumemanager import FilterNode
-from nornir_imageregistration import noise_crush
+from nornir_imageregistration import noise_crush, tile_shading
 from nornir_imageregistration.noise_crush import CrushParams
 from nornir_shared.histogram import Histogram
 from PIL import Image
@@ -221,14 +221,15 @@ class TestGetSectionNoise(unittest.TestCase):
 
 
 class _FakeTask:
-    def __init__(self, pool: _FakePool, fn, args):
+    def __init__(self, pool: _FakePool, fn, args, kwargs):
         self._pool = pool
         self._fn = fn
         self._args = args
+        self._kwargs = kwargs
 
     def wait(self):
         self._pool.outstanding -= 1
-        return self._fn(*self._args)
+        return self._fn(*self._args, **self._kwargs)
 
     wait_return = wait
 
@@ -238,10 +239,10 @@ class _FakePool:
         self.outstanding = 0
         self.max_outstanding = 0
 
-    def add_task(self, name, fn, *args):
+    def add_task(self, name, fn, *args, **kwargs):
         self.outstanding += 1
         self.max_outstanding = max(self.max_outstanding, self.outstanding)
-        return _FakeTask(self, fn, args)
+        return _FakeTask(self, fn, args, kwargs)
 
     def wait_completion(self):
         pass
@@ -272,6 +273,19 @@ class TestCrushTiles(unittest.TestCase):
                 expected = noise_crush.crush(np.flip(noise_crush.load_raw_tile(source), 0), PARAMS)
                 np.testing.assert_array_equal(noise_crush.load_raw_tile(target), expected)
                 self.assertEqual(noise_crush.read_crush_params(target), PARAMS)
+
+    def test_each_tile_carries_the_shade_chunk_it_is_given(self) -> None:
+        """A gain-first import writes the filter's recorded shade field into each tile as it writes it."""
+        text = tile_shading.ShadeChunk(coefficients=(1.0, 0.0, 0.02, 0.0, 0.0, 0.0), flagged=True,
+                                       checksum='abc').to_text()
+        with tempfile.TemporaryDirectory() as tmp:
+            mapping = self._sources(tmp, 2)
+            shared.CrushTiles(mapping, PARAMS, flip=False, shade_text=text)
+            for (source, target) in mapping.items():
+                np.testing.assert_array_equal(noise_crush.load_raw_tile(target),
+                                              noise_crush.crush(noise_crush.load_raw_tile(source), PARAMS))
+                with Image.open(target) as im:
+                    self.assertEqual(getattr(im, 'text', {})[tile_shading.SHADE_PNG_TEXT_KEY], text)
 
     def test_in_flight_tasks_are_bounded(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

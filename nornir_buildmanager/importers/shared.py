@@ -1484,7 +1484,7 @@ CRUSH_WRITE_RETRY_DELAYS_S = tuple(io_retry.WRITE_BASE_DELAY * 2 ** i for i in r
 
 
 def CrushTileToFileWithRetry(source: str, target: str, params: CrushParams, flip: bool,
-                             *gain_args: float) -> noise_crush.CrushTileStats:
+                             *gain_args: float, shade_text: str | None = None) -> noise_crush.CrushTileStats:
     """Run ``noise_crush.crush_tile_to_file`` (the CrushTiles pool task), retrying transient share errors.
 
     The tile write is Pillow's ``Image.save`` straight to *target* (``save_crushed_png``), with no temp file. Before a
@@ -1494,7 +1494,7 @@ def CrushTileToFileWithRetry(source: str, target: str, params: CrushParams, flip
     attempts = len(CRUSH_WRITE_RETRY_DELAYS_S) + 1
     for attempt in range(attempts):
         try:
-            return noise_crush.crush_tile_to_file(source, target, params, flip, *gain_args)
+            return noise_crush.crush_tile_to_file(source, target, params, flip, *gain_args, shade_text=shade_text)
         except OSError as e:
             if e.errno not in CRUSH_WRITE_TRANSIENT_ERRNOS or attempt == attempts - 1:
                 raise
@@ -1520,7 +1520,8 @@ class CrushSectionStats(NamedTuple):
 
 def CrushTiles(source_to_target: dict[str, str], params: CrushParams, flip: bool,
                progress_name: str | None = None, progress_task_key: str | None = None,
-               source_gains: Mapping[str, tuple[float, float]] | None = None) -> CrushSectionStats | None:
+               source_gains: Mapping[str, tuple[float, float]] | None = None,
+               shade_text: str | None = None) -> CrushSectionStats | None:
     """Crush source tile files into target PNGs on a process pool with a bounded number in flight.
 
     Returns the code histogram and clip counts of the converted tiles, accumulated as each tile is
@@ -1529,7 +1530,9 @@ def CrushTiles(source_to_target: dict[str, str], params: CrushParams, flip: bool
     section's range.
 
     ``source_gains`` (gain-first imports) maps a source path to its (applied, solved) gain: the tile is divided by the
-    applied gain before it is quantized and records the solved gain in its chunk.
+    applied gain before it is quantized and records the solved gain in its chunk. ``shade_text`` (the filter's
+    recorded shade field, ``tile_shading.shade_chunk_text_from_attributes``) is written into each tile's
+    ``nornir_shade`` chunk.
 
     A failed tile is logged and re-raised, as ``ConvertImagesInDict`` does under
     ``__debug__``; otherwise the caller's ``RemoveInvalidMosaicImages`` drops it.
@@ -1571,7 +1574,7 @@ def CrushTiles(source_to_target: dict[str, str], params: CrushParams, flip: bool
         for (source, target) in source_to_target.items():
             gain_args = () if source_gains is None else source_gains.get(source, (1.0, 1.0))
             task = pool.add_task(f"{source} -> {target}", CrushTileToFileWithRetry,
-                                 source, target, params, flip, *gain_args)
+                                 source, target, params, flip, *gain_args, shade_text=shade_text)
             pending.append((task, source))
             if len(pending) >= max_in_flight:
                 drain_one()

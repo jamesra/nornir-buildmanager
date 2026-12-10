@@ -20,6 +20,11 @@ while it is in hand, and after the solve the clipped mean of the gain-corrected 
 surface. The field and its check are logged for every section and recorded on crushed filters (:func:`RecordShading`).
 Gain-first filters are measured at import instead (``importers.shared.SolveImportTileGains``). Assemble and
 AssembleTiles divide a flagged section's tiles by the field (``tile_shading.applied_coefficients``).
+
+Every visit also makes each crushed tile at every level carry the recorded field in its own ``nornir_shade`` chunk
+(James, q001411: the field travels with the image; format ``tile_shading.SHADE_PNG_TEXT_KEY``), spliced in with the
+gain or on its own without re-encoding pixels (:func:`StampShadeChunks`). The filter attributes stay the source of
+truth; the chunk is a copy for readers outside nornir.
 """
 from __future__ import annotations
 
@@ -27,7 +32,7 @@ import functools
 import logging
 import os
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 import nornir_imageregistration
@@ -52,6 +57,10 @@ SHADING_BACKFILL_DOWNSAMPLE = 4
 #: Filter attributes of the recorded shade field (see :func:`RecordShading`).
 SHADING_ATTRIBS = ('TileShading', 'TileShadingTiles', 'TileShadingRangeQ', 'TileShadingMeanCode', 'TileShadingFlagged',
                    'TileShadingSource', 'TileShadingChecksum')
+#: Filter attribute set once every tile of the filter's pyramid carries the filter's ``nornir_shade`` chunk: the
+#: chunk's digest (``tile_shading.shade_chunk_checksum``). While it matches the recorded field, a visit reads no tile
+#: for the chunk (:func:`StampShadeChunks`).
+SHADE_CHUNK_ATTRIB = 'TileShadingChunkChecksum'
 #: Concurrent tile reads and chunk rewrites over the NAS.
 _GAIN_IO_WORKERS = 16
 #: Legacy 8-bit tiles: values at or beyond these are clipped (black background, saturation), not measurements.
@@ -404,6 +413,53 @@ def _RecordMeanCode(filter_node, field: tile_shading.ShadeField | None, logger: 
                        {'TileShadingMeanCode': mean_code}, logger)
 
 
+def _level_tile_paths(pyramid, names: dict[int, str]) -> Iterator[tuple[str, int]]:
+    """(path, tile) of each of ``names`` present at each level of ``pyramid`` (one directory listing per level)."""
+    for pyramid_level in pyramid.Levels:
+        present = _existing_names(pyramid_level.FullPath)
+        for tile, name in names.items():
+            if name in present:
+                yield os.path.join(pyramid_level.FullPath, name), tile
+
+
+def _set_shade_chunk_marker(filter_node, digest: str | None) -> bool:
+    """Record (or, for no chunk, remove) :data:`SHADE_CHUNK_ATTRIB`; True when the filter changed."""
+    if digest is None:
+        return _set_attributes(filter_node, {}, remove=(SHADE_CHUNK_ATTRIB,))
+    return _set_attributes(filter_node, {SHADE_CHUNK_ATTRIB: digest})
+
+
+def StampShadeChunks(TransformNode, FilterNode, Logger: logging.Logger) -> bool:
+    """
+    Make every tile of a crushed filter's pyramid that ``TransformNode``'s mosaic names carry the filter's recorded
+    shade field in its ``nornir_shade`` chunk (``tile_shading.shade_chunk_text_from_attributes``), at every level; a
+    filter without a recorded field loses the chunk. True when the filter's attributes changed.
+
+    For volumes imported before tiles carried the chunk, and for a field recorded or re-judged without a tile read.
+    Nothing is read while :data:`SHADE_CHUNK_ATTRIB` matches the field (a filter that never had a field and has no
+    marker reads nothing either). Otherwise each tile's chunks before its image data are read, and a tile without the
+    right chunk gets it spliced in (``tile_gains.stamp_tile_chunks``): image data copied byte for byte, the file
+    replaced atomically with its modification time kept, transient share errors retried. A tile that already has it
+    is not written. The marker is set once every tile carries the chunk, so an interrupted run starts again. Uncrushed
+    filters are left alone (their tiles have no ``nornir_crush`` chunk for a reader to apply the field with).
+    """
+    if noise_crush.CrushParams.from_attributes(FilterNode.attrib) is None:
+        return False
+    text = tile_shading.shade_chunk_text_from_attributes(FilterNode.attrib)
+    digest = tile_shading.shade_chunk_checksum(text)
+    if FilterNode.attrib.get(SHADE_CHUNK_ATTRIB) == digest or not FilterNode.HasTilePyramid:
+        return False
+    mosaic = nornir_imageregistration.Mosaic.LoadFromMosaicFile(TransformNode.FullPath)
+    names = {int(os.path.splitext(n)[0]): n for n in mosaic.ImageToTransform}
+    start = time.perf_counter()
+    paths = [path for path, _ in _level_tile_paths(FilterNode.TilePyramid, names)]
+    with ThreadPoolExecutor(max_workers=_GAIN_IO_WORKERS) as executor:
+        stamped = sum(executor.map(lambda path: tile_gains.stamp_tile_chunks(path, None, text), paths))
+    Logger.info(f"TileShading {FilterNode.FullPath}: {'wrote' if text else 'removed'} the nornir_shade chunk "
+                f"{'into' if text else 'from'} {stamped} of {len(paths)} tiles in {time.perf_counter() - start:.1f} s")
+    return _set_shade_chunk_marker(FilterNode, digest)
+
+
 def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Logger | None = None,
               CrushedOnly: bool | str = False, SkipIfCurrent: bool | str = False, ImportDir: str | None = None,
               ImportExtension: str | None = None, KeepOtherSource: bool | str = False, **kwargs):
@@ -436,17 +492,20 @@ def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Lo
     if FilterNode.attrib.get(noise_crush.GAIN_FIRST_ATTRIB) == '1' or FilterNode.attrib.get('GainFirst') == '1':
         Logger.info(f"TileGains: {FilterNode.FullPath} was gain-corrected at import; its gains are "
                     f"diagnostic and are not applied again")
-        return BackfillGainFirstShading(TransformNode, FilterNode, Logger)
+        changed = BackfillGainFirstShading(TransformNode, FilterNode, Logger) is not None
+        # Non-short-circuit: the chunks follow whatever the backfill recorded.
+        return FilterNode if StampShadeChunks(TransformNode, FilterNode, Logger) | changed else None
     source = f"{TransformNode.Name}:{TransformNode.attrib.get('Checksum', '')}"
     stamped_from = FilterNode.attrib.get('TileGainsSource')
     if _as_bool(KeepOtherSource) and stamped_from and stamped_from.split(':')[0] != TransformNode.Name:
         Logger.info(f"TileGains: {FilterNode.FullPath} has gains from {stamped_from.split(':')[0]}; kept")
-        return None
+        return FilterNode if StampShadeChunks(TransformNode, FilterNode, Logger) else None
     if _as_bool(SkipIfCurrent) and FilterNode.attrib.get('TileGainsSource') == source and \
             'TileGainsChecksum' in FilterNode.attrib and _has_mean_code(FilterNode):
         # Current gains: the recorded shade field is only re-judged (no read). A record without its mean code
-        # (before 2026-12-10) is re-measured below, once.
-        return FilterNode if RejudgeShading(FilterNode, Logger) else None
+        # (before 2026-12-10) is re-measured below, once. The tiles' nornir_shade chunks follow the judgement.
+        rejudged = RejudgeShading(FilterNode, Logger)
+        return FilterNode if StampShadeChunks(TransformNode, FilterNode, Logger) | rejudged else None
     if not FilterNode.HasTilePyramid:
         Logger.warning(f"TileGains: {FilterNode.FullPath} has no tile pyramid")
         return None
@@ -513,21 +572,21 @@ def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Lo
     previous_checksum = FilterNode.attrib.get('TileGainsChecksum')
     checksum = previous_checksum if keep_stored and previous_checksum else tile_gains.gains_checksum(gains)
 
-    # Stamp every level, also when the gains are kept: an interrupted run may have stamped only some levels. Tiles
-    # that already carry their gain cost a header read (RC1: about 5 s a section).
-    jobs = []
-    for pyramid_level in pyramid.Levels:
-        present = _existing_names(pyramid_level.FullPath)
-        for tile, name in names.items():
-            if name in present:
-                jobs.append((os.path.join(pyramid_level.FullPath, name), gains[tile]))
-    with ThreadPoolExecutor(max_workers=_GAIN_IO_WORKERS) as executor:
-        stamped = sum(executor.map(lambda job: tile_gains.stamp_gain_png(*job), jobs))
-    Logger.info(f"TileGains: wrote gains into {stamped} of {len(jobs)} tile chunks")
-    # The shade field with the gains the tiles now carry (the kept ones on a rerun, so the same tiles give the same
-    # field); recorded after the tiles are stamped, like TileGainsChecksum.
+    # The shade field with the gains the tiles will carry (the kept ones on a rerun, so the same tiles give the same
+    # field). Recorded on the node before the tiles are stamped, so each tile gets its gain and its nornir_shade chunk
+    # in one rewrite; the pipeline saves the node only after this returns, like TileGainsChecksum.
     shading_changed = RecordShading(FilterNode, shading.field(gains) if shading is not None else None,
                                     len(placements), f"TileGains:{source}", Logger)
+    shade_text = tile_shading.shade_chunk_text_from_attributes(FilterNode.attrib)
+
+    # Stamp every level, also when the gains are kept: an interrupted run may have stamped only some levels. Tiles
+    # that already carry their gain and chunk cost a header read (RC1: about 5 s a section).
+    jobs = [(path, gains[tile]) for path, tile in _level_tile_paths(pyramid, names)]
+    with ThreadPoolExecutor(max_workers=_GAIN_IO_WORKERS) as executor:
+        stamped = sum(executor.map(lambda job: tile_gains.stamp_tile_chunks(job[0], job[1], shade_text), jobs))
+    Logger.info(f"TileGains: wrote gains and shade chunks into {stamped} of {len(jobs)} tiles")
+    shading_changed = _set_shade_chunk_marker(FilterNode, tile_shading.shade_chunk_checksum(shade_text)) or \
+        shading_changed
     if previous_checksum == checksum and FilterNode.attrib.get('TileGainsSource') == source:
         return FilterNode if shading_changed else None
 

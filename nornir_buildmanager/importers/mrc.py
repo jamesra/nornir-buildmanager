@@ -30,7 +30,7 @@ import nornir_buildmanager.importers.shared as shared
 from nornir_buildmanager.importers import source_staging
 from nornir_buildmanager.volumemanager import *
 import nornir_imageregistration
-from nornir_imageregistration import noise_crush
+from nornir_imageregistration import noise_crush, tile_shading
 from nornir_imageregistration.core import _core as _image_core
 from nornir_imageregistration.noise_crush import CrushParams
 from nornir_shared.files import OutdatedFile, RemoveOutdatedFile
@@ -638,6 +638,10 @@ class MRCImport:
             filterObj.BitsPerPixel = crush_params.bits
             shared.SetFilterCrushAttributes(filterObj, crush_params, gain_first=gain_first,
                                             gains_checksum=None if import_gains is None else import_gains.checksum)
+            # Within-tile shading measured with the gains (gain-first imports; from the gains cache, no tile read):
+            # logged and recorded before any tile is written, so each tile written below carries it in its
+            # nornir_shade chunk.
+            shared.RecordImportShading(filterObj, import_gains, logger)
             (yield filterObj)
         else:
             filterObj.SetContrastValues(filter_contrast.min, filter_contrast.max, filter_contrast.gamma)
@@ -705,8 +709,8 @@ class MRCImport:
                     filterObj, crush_params, ContrastCutoffs, LevelObj.FullPath, None, num_tiles,
                     image_ext=OutputImageExt):
                 (yield filterObj)
-            # Within-tile shading measured with the gains (gain-first imports; from the gains cache, no tile read).
-            if shared.RecordImportShading(filterObj, import_gains, logger):
+            # Within-tile shading of legacy gain-first imports: logged only (crushed filters recorded it above).
+            if crush_params is None and shared.RecordImportShading(filterObj, import_gains, logger):
                 (yield filterObj)
             return
 
@@ -729,7 +733,8 @@ class MRCImport:
                                        flip_ud=flip_ud,
                                        crush_params=crush_params,
                                        crop_border=CropBorder,
-                                       import_gains=import_gains)
+                                       import_gains=import_gains,
+                                       shade_text=tile_shading.shade_chunk_text_from_attributes(filterObj.attrib))
         _mark_export_complete(LevelObj.FullPath, num_tiles, mrc_fullpath, CropBorder)
 
         # Record the release that wrote these tiles. A run that wrote none (every tile already there, e.g. a volume
@@ -751,8 +756,8 @@ class MRCImport:
                 image_ext=OutputImageExt):
             (yield filterObj)
 
-        # Within-tile shading measured with the gains (gain-first imports): logged, and recorded on crushed filters.
-        if shared.RecordImportShading(filterObj, import_gains, logger):
+        # Within-tile shading of legacy gain-first imports: logged only (crushed filters recorded it above).
+        if crush_params is None and shared.RecordImportShading(filterObj, import_gains, logger):
             (yield filterObj)
 
     @staticmethod
@@ -910,8 +915,11 @@ class MRCImport:
                      flip_ud: bool = DEFAULT_FLIP_UD,
                      crush_params: CrushParams | None = None,
                      crop_border: int = 0,
-                     import_gains: shared.ImportTileGains | None = None) -> shared.CrushSectionStats | None:
+                     import_gains: shared.ImportTileGains | None = None,
+                     shade_text: str | None = None) -> shared.CrushSectionStats | None:
         """Export every tile not already written.
+
+        Crushed tiles carry ``shade_text`` (the filter's recorded shade field) in a ``nornir_shade`` chunk when given.
 
         :return: for crushed exports, the code histogram of the tiles written by this call (no separate histogram
                  pass); None for legacy exports.
@@ -926,7 +934,7 @@ class MRCImport:
         if crush_params is not None:
             crush_tasks = [pool.add_task(str(iTile), cls.ExportCrushedImage, mrc_obj, output_dir, img_ext, iTile,
                                          crush_params, flip_ud, crop_border,
-                                         *cls._tile_gain_args(import_gains, iTile))
+                                         *cls._tile_gain_args(import_gains, iTile), shade_text=shade_text)
                            for iTile in range(mrc_obj.num_tiles)]  # type: ignore[arg-type]
             histogram = np.zeros(crush_params.max_code + 1, dtype=np.int64)
             tiles = 0
@@ -967,10 +975,12 @@ class MRCImport:
     @staticmethod
     def ExportCrushedImage(mrc_obj: str | MRCFile, output_dir: str, img_ext: str, iTile: int,
                            crush_params: CrushParams, flip_ud: bool = DEFAULT_FLIP_UD,
-                           crop_border: int = 0, gain: float = 1.0, solved_gain: float | None = None) -> NDArray | None:
+                           crop_border: int = 0, gain: float = 1.0, solved_gain: float | None = None,
+                           shade_text: str | None = None) -> NDArray | None:
         """Write one crushed tile; its code histogram, or None when the tile already existed.
 
         A gain-first export divides the tile by ``gain`` before quantizing and records ``solved_gain`` in its chunk.
+        ``shade_text`` is written as its ``nornir_shade`` chunk when given.
         """
         if isinstance(mrc_obj, str):
             mrc_obj = MRCFile.Load(mrc_obj)
@@ -987,7 +997,8 @@ class MRCImport:
         del img
         noise_crush.save_crushed_png(
             output_fullpath, codes, crush_params,
-            None if solved_gain is None else noise_crush.crush_chunk_text(crush_params, solved_gain, gain == solved_gain))
+            None if solved_gain is None else noise_crush.crush_chunk_text(crush_params, solved_gain, gain == solved_gain),
+            shade_text)
         return np.bincount(codes.ravel(), minlength=crush_params.max_code + 1)
 
     @staticmethod

@@ -227,3 +227,27 @@ def test_new_gains_rebuild_the_assembled_image_once(base_dir: str) -> None:
     image_time = os.path.getmtime(image)
     assert _attribute(volume_dir, _IMAGE, 'TileGainsChecksum') == 'new gains'
     assert os.path.getmtime(_assemble(volume_dir)) == image_time
+
+
+def test_tiles_carrying_the_shade_chunk_assemble_the_same_and_outputs_carry_none(base_dir: str) -> None:
+    """The nornir_shade chunk is a copy for readers: nornir applies the filter's field, and the outputs, which have
+    the correction baked in, carry no chunk (a reader must not apply it twice)."""
+    reference_dir = _make_volume(os.path.join(base_dir, 'reference'), _flagged(True))
+    volume_dir = _make_volume(os.path.join(base_dir, 'test'), _flagged(True))
+    text = tile_shading.shade_chunk_text_from_attributes(_flagged(True))
+    level_dir = os.path.join(_find(_load(volume_dir), "Block/Section/Channel/Filter[@Name='Quantized']/TilePyramid")
+                             .FullPath, '001')
+    for name in os.listdir(level_dir):
+        assert tile_gains.stamp_tile_chunks(os.path.join(level_dir, name), None, text)
+    with open(_assemble(reference_dir), 'rb') as f:
+        reference = f.read()
+    image = _assemble(volume_dir)
+    with open(image, 'rb') as f:
+        assert f.read() == reference
+    reference_tiles = _assemble_tiles(reference_dir)
+    tiles = _assemble_tiles(volume_dir)
+    for name in sorted(n for n in os.listdir(tiles) if n.endswith('.png')):
+        with open(os.path.join(reference_tiles, name), 'rb') as a, open(os.path.join(tiles, name), 'rb') as b:
+            assert a.read() == b.read(), name
+        with Image.open(os.path.join(tiles, name)) as im:
+            assert tile_shading.SHADE_PNG_TEXT_KEY not in getattr(im, 'text', {})
