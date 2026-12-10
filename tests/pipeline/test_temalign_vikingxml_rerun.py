@@ -48,7 +48,8 @@ def _script_chain(script_name: str, volume_dir: str) -> list[str]:
     command = text[text.index('\nexec '):]
     command = command.replace('\\\n', ' ')
     command = command.split('\n', 2)[1]  # the exec line, joined across its continuations
-    command = re.sub(r'\$\{ALIGN_EXTRA\[@\]\+"\$\{ALIGN_EXTRA\[@\]\}"\}', '', command)  # empty unless overridden
+    # ALIGN_EXTRA and SECTIONS_ARGS (-Sections, q001274) are empty unless given
+    command = re.sub(r'\$\{(\w+)\[@\]\+"\$\{\1\[@\]\}"\}', '', command)
     words = shlex.split(command)
     chain = words[words.index('$VOLUME_DIR') + 1:]
     return [word.replace('$VOLUME_DIR', volume_dir) for word in chain]
@@ -65,10 +66,9 @@ def _run(volume_dir: str, chain: list[str], *options: str) -> None:
 def _run_temalign(volume_dir: str, stop_after: str | None = None) -> None:
     """Run TEMAlign, going on past AlignSections' all-ambiguous stop from the .stos files it wrote.
 
-    Both brute pairs of these three crushed sections are ambiguous (weight < 3) at downsample 64 (2.03, 2.07) and at
-    the finer downsample 16 that q001270 picks for their 121 px sections (1.71, 1.94), so AlignSections stops the
-    run after writing them (James, q001269), on every run, since the kept pairs' weights are recorded. The test
-    checks the VikingXML exports, so it goes on from AssembleStosOverlays, as test_pmg does.
+    Both brute pairs of these three crushed sections are ambiguous (weight < 3) at downsample 64 (2.03, 2.07), so
+    AlignSections stops the run after writing them (James, q001269), on every run, since the kept pairs' weights
+    are recorded. The test checks the VikingXML exports, so it goes on from AssembleStosOverlays, as test_pmg does.
     """
     chain = _script_chain('TEMAlign.sh', volume_dir)
     with pytest.raises(AllBrutePosesAmbiguousError):

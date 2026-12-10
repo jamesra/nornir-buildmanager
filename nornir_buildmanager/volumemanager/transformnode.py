@@ -149,23 +149,6 @@ class TransformNode(MosaicBaseNode, InputTransformHandler, ITransform):
             self.attrib['BruteWeight'] = f'{value:.3f}'
 
     @property
-    def BruteDownsample(self) -> float | None:
-        """Level StosBrute registered this transform at, which may be finer than its group's (q001270).
-
-        None for manual transforms and those registered before the level was recorded (at the group's level).
-        """
-        value = self.attrib.get('BruteDownsample', None)
-        return float(value) if value is not None else None
-
-    @BruteDownsample.setter
-    def BruteDownsample(self, value: float | None):
-        if value is None:
-            if 'BruteDownsample' in self.attrib:
-                del self.attrib['BruteDownsample']
-        else:
-            self.attrib['BruteDownsample'] = f'{float(value):g}'
-
-    @property
     def min_blend(self) -> float | None:
         """Floor weight toward rigid linear blend used to create this transform."""
         value = self.attrib.get('min_blend', None)
