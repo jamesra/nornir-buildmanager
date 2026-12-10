@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from pathlib import Path
 
@@ -59,6 +60,19 @@ class TestFindSectionCandidates:
         _mkdir_section(parent, "not_a_section")
         found = find_mod.find_section_candidates(str(parent), None)
         assert list(found.keys()) == [6]
+
+    def test_a_non_section_folder_is_a_warning_not_an_error(self, tmp_path: Path, caplog) -> None:
+        """ImportIDoc /DROPBOX: a lowmag_overview folder beside the sections logged an error and the run showed
+        FAILED although all 7 sections imported."""
+        parent = tmp_path / "volume"
+        parent.mkdir()
+        _mkdir_section(parent, "6_NameHere")
+        _mkdir_section(parent, "lowmag_overview")
+        with caplog.at_level(logging.DEBUG):
+            found = find_mod.find_section_candidates(str(parent), None)
+        assert list(found.keys()) == [6]
+        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert any(r.levelno == logging.WARNING and "lowmag_overview" in r.getMessage() for r in caplog.records)
 
 
 class TestFindSectionDirectoryMetadata:

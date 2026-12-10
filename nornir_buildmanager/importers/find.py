@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from typing import Generator
@@ -7,6 +8,8 @@ import nornir_buildmanager.importers.shared as shared
 import nornir_shared
 from nornir_shared import prettyoutput
 import nornir_pools
+
+_logger = logging.getLogger(__name__)
 
 
 def find_section_candidates(ImportPath: str, DesiredSectionList: list[int] | None) -> dict[
@@ -38,7 +41,9 @@ def find_section_candidates(ImportPath: str, DesiredSectionList: list[int] | Non
             try:
                 meta_data = shared.GetSectionInfo(os.path.join(ImportPath, entry.name))
             except nornir_buildmanager.NornirUserException:
-                prettyoutput.LogErr(f"Could not parse required metadata from {entry.name}")
+                # A folder whose name is not a section (e.g. lowmag_overview captures in a drop box) is skipped, not
+                # an import failure: an error here marked whole runs failed although every section imported.
+                _logger.warning("Skipping folder %s: its name is not a section number", entry.name)
                 continue
 
             # Skip this section if it is not in the desired range
