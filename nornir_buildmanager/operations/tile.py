@@ -43,7 +43,7 @@ import nornir_shared.plot
 import nornir_shared.files
 
 import nornir_imageregistration
-from nornir_imageregistration import noise_crush
+from nornir_imageregistration import noise_crush, tile_shading
 from nornir_imageregistration.files import mosaicfile
 from nornir_imageregistration.transforms import *
 from nornir_imageregistration.transforms.base import IDiscreteTransform, ITransformScaling
@@ -1805,6 +1805,12 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
         # Crushed tiles are gain-corrected while assembling (see Tile value_scale).
         Logger.warning("Replacing %s: assembled with other tile gains", image_node.FullPath)
         os.remove(image_node.FullPath)
+    elif crush_params is not None and os.path.exists(image_node.FullPath) and \
+            image_node.attrib.get('TileShadingChecksum') != tile_shading.applied_checksum(filter_node.attrib):
+        # And divided by a flagged section's shade field (tile_shading): unflagged sections record none, so they
+        # are not rebuilt.
+        Logger.warning("Replacing %s: assembled with another shade field", image_node.FullPath)
+        os.remove(image_node.FullPath)
 
     assemble_outputs_current = (
             os.path.exists(image_node.FullPath)
@@ -1827,9 +1833,11 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
         mosaic = nornir_imageregistration.Mosaic.LoadFromMosaicFile(transform_node.FullPath)
         # Crushed tiles share one code unit per section: load them on that fixed scale, not each
         # tile's own maximum, so the assembled image keeps the codes (RC1_Crush, 2026-11).
+        # A flagged section's tiles are also divided by its shade field (tile_shading; none for unflagged ones).
         mosaicTileset = nornir_imageregistration.mosaic_tileset.CreateFromMosaic(
             mosaic, ImageDir, image_to_source_space_scale=thisLevel,
-            tile_value_scale=tile_params.max_code if tile_params is not None else None)
+            tile_value_scale=tile_params.max_code if tile_params is not None else None,
+            tile_shading=tile_shading.applied_coefficients(filter_node.attrib) if tile_params is not None else None)
         if RequestedBoundingBox is None:
             _warn_if_mosaic_origin_is_negative(mosaicTileset, transform_node.FullPath, Logger)
 
@@ -1868,10 +1876,17 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
         image_node.SetTransform(transform_node)
         MaskImageNode.SetTransform(transform_node)
         gains_checksum = filter_node.attrib.get('TileGainsChecksum') if crush_params is not None else None
+        # Attribute assignment and deletion (not .attrib[...]) mark the node changed: an image node kept from an
+        # earlier build is saved with its new checksums, or the next run would replace the image again.
         if gains_checksum is None:
-            image_node.attrib.pop('TileGainsChecksum', None)
+            del image_node.TileGainsChecksum
         else:
-            image_node.attrib['TileGainsChecksum'] = gains_checksum
+            image_node.TileGainsChecksum = gains_checksum
+        shading_checksum = tile_shading.applied_checksum(filter_node.attrib) if crush_params is not None else None
+        if shading_checksum is None:
+            del image_node.TileShadingChecksum
+        else:
+            image_node.TileShadingChecksum = shading_checksum
 
         # ImageNode.Checksum = nornir_shared.Checksum.FilesizeChecksum(ImageNode.FullPath)
         # MaskImageNode.Checksum = nornir_shared.Checksum.FilesizeChecksum(MaskImageNode.FullPath)
@@ -2557,6 +2572,9 @@ def _crushed_tileset_stale_reason(tile_set_node, filter_node: FilterNode,
         return "Optimized tileset was not built from the filter's crushed codes"
     if tile_set_node.attrib.get('TileGainsChecksum') != filter_node.attrib.get('TileGainsChecksum'):
         return "Optimized tileset was built with other tile gains"
+    # A flagged section's shade field is baked in too; unflagged sections record none, so they are not rebuilt.
+    if tile_set_node.attrib.get('TileShadingChecksum') != tile_shading.applied_checksum(filter_node.attrib):
+        return "Optimized tileset was built with another shade field"
     return None
 
 
@@ -2569,6 +2587,11 @@ def _record_crushed_tileset(tile_set_node, filter_node: FilterNode, crush_params
         tile_set_node.attrib.pop('TileGainsChecksum', None)
     else:
         tile_set_node.attrib['TileGainsChecksum'] = gains_checksum
+    shading_checksum = tile_shading.applied_checksum(filter_node.attrib)
+    if shading_checksum is None:
+        tile_set_node.attrib.pop('TileShadingChecksum', None)
+    else:
+        tile_set_node.attrib['TileShadingChecksum'] = shading_checksum
 
 
 def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node: TilePyramidNode,
@@ -2693,9 +2716,12 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
             def _load_mosaic_tileset() -> nornir_imageregistration.mosaic_tileset.MosaicTileset:
                 """Load the section's mosaic tileset on the active backend."""
                 mosaic = nornir_imageregistration.Mosaic.LoadFromMosaicFile(InputTransformNode.FullPath)
+                # Exported tilesets have a flagged section's shade field baked in, as they have the gains.
                 return nornir_imageregistration.mosaic_tileset.CreateFromMosaic(
                     mosaic, image_folder=InputLevelNode.FullPath, image_to_source_space_scale=expected_scale,
-                    tile_value_scale=crush_params.max_code if crush_params is not None else None)
+                    tile_value_scale=crush_params.max_code if crush_params is not None else None,
+                    tile_shading=tile_shading.applied_coefficients(filter_node.attrib)
+                    if crush_params is not None else None)
 
             mosaicTileset = _load_mosaic_tileset()
 

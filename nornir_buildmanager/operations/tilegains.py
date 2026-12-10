@@ -236,6 +236,52 @@ def _section_number(FilterNode) -> int | None:
     return None if number is None else int(number)
 
 
+def BackfillGainFirstShading(TransformNode, FilterNode, Logger: logging.Logger):
+    """
+    Measure and record the shade field of a gain-first filter imported before the field was measured; returns the
+    filter node when its attributes changed, else None.
+
+    Gain-first imports measure the field while they solve the gains (``importers.shared.SolveImportTileGains``), but
+    gains caches written before that have no field, and a cache is not re-solved (that would reread every raw tile).
+    Such a filter has no ``TileShading*`` attributes; it is measured once here from the tiles of its finest pyramid
+    level at downsample 4 or coarser (RC3: 4-10 s a section at level 4), and recorded like any other field
+    (:func:`RecordShading`). The codes already carry the import gain, so each tile is divided by gain 1. A filter that
+    has a record, or too few tiles to measure (``tile_shading.MIN_TILES``), is left alone without a read.
+    """
+    if any(name in FilterNode.attrib for name in SHADING_ATTRIBS):
+        return None
+    crush = noise_crush.CrushParams.from_attributes(FilterNode.attrib)
+    if crush is None or not FilterNode.HasTilePyramid:
+        return None
+    mosaic = nornir_imageregistration.Mosaic.LoadFromMosaicFile(TransformNode.FullPath)
+    names = {int(os.path.splitext(n)[0]): n for n in mosaic.ImageToTransform}
+    if len(names) < tile_shading.MIN_TILES:
+        return None
+    levels = sorted((level for level in FilterNode.TilePyramid.Levels
+                     if level.Downsample >= SHADING_QUANTUM_DOWNSAMPLE), key=lambda level: level.Downsample)
+    for level in levels:
+        present = _existing_names(level.FullPath)
+        found = {t: n for t, n in names.items() if n in present}
+        if len(found) >= tile_shading.MIN_TILES:
+            break
+    else:
+        Logger.info(f"TileShading {FilterNode.FullPath}: no pyramid level at downsample "
+                    f"{SHADING_QUANTUM_DOWNSAMPLE} or coarser has the tiles; the field is measured once one does")
+        return None
+
+    start = time.perf_counter()
+    shading = tile_shading.ShadeAccumulator(found)
+    read = _counts_reader(level.FullPath, found, crush, None, shading)
+    with ThreadPoolExecutor(max_workers=_GAIN_IO_WORKERS) as executor:
+        for _ in executor.map(read, found):
+            pass  # each tile is reduced into the accumulator as it is read; the counts are not kept
+    field = shading.field({})  # the codes already carry the import gain
+    Logger.info(f"TileShading {FilterNode.FullPath}: measured from {len(found)} tiles at downsample "
+                f"{int(level.Downsample)} in {time.perf_counter() - start:.1f} s (gain-first, imported without a field)")
+    return FilterNode if RecordShading(FilterNode, field, len(found),
+                                       f"Backfill:{TransformNode.Name}:{int(level.Downsample)}", Logger) else None
+
+
 def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Logger | None = None,
               CrushedOnly: bool | str = False, SkipIfCurrent: bool | str = False, ImportDir: str | None = None,
               ImportExtension: str | None = None, KeepOtherSource: bool | str = False, **kwargs):
@@ -268,7 +314,7 @@ def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Lo
     if FilterNode.attrib.get(noise_crush.GAIN_FIRST_ATTRIB) == '1' or FilterNode.attrib.get('GainFirst') == '1':
         Logger.info(f"TileGains: {FilterNode.FullPath} was gain-corrected at import; its gains are "
                     f"diagnostic and are not applied again")
-        return None
+        return BackfillGainFirstShading(TransformNode, FilterNode, Logger)
     source = f"{TransformNode.Name}:{TransformNode.attrib.get('Checksum', '')}"
     stamped_from = FilterNode.attrib.get('TileGainsSource')
     if _as_bool(KeepOtherSource) and stamped_from and stamped_from.split(':')[0] != TransformNode.Name:

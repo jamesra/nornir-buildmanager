@@ -293,8 +293,10 @@ class TestChangedGainsCrushTheWholeSectionAgain(unittest.TestCase):
 class TestTileGainsLeavesGainFirstAlone(unittest.TestCase):
 
     def test_gain_first_filter_is_skipped_so_the_correction_is_not_applied_twice(self) -> None:
+        # No tile pyramid: nothing for the shade-field backfill to read either (tests/test_tilegains_shading.py
+        # covers the backfill, which records a field and still stamps no gain).
         filter_node = types.SimpleNamespace(attrib={noise_crush.GAIN_FIRST_ATTRIB: '1', **PARAMS.to_attributes()},
-                                            FullPath='/vol/Raw8')
+                                            FullPath='/vol/Raw8', HasTilePyramid=False)
         transform = types.SimpleNamespace(Name='Stage', attrib={}, FullPath='/vol/Stage.mosaic')
         with mock.patch.object(tilegains.nornir_imageregistration.Mosaic, 'LoadFromMosaicFile') as load:
             self.assertIsNone(tilegains.TileGains(transform, filter_node, Downsample=1))

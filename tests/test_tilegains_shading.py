@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 from types import SimpleNamespace
+from unittest import mock
 
 import nornir_imageregistration
 import numpy as np
@@ -233,3 +234,60 @@ def test_a_gains_cache_from_before_the_field_records_nothing():
     filter_node = SimpleNamespace(attrib=PARAMS.to_attributes(), FullPath='x')
     assert not shared.RecordImportShading(filter_node, gains, tilegains.logging.getLogger(__name__))
     assert not any(key.startswith('TileShading') for key in vars(filter_node))
+
+
+# Gain-first filters imported before the field was measured (phase 2 backfill): TileGains measures it once from the
+# finest pyramid level at downsample 4 or coarser.
+
+def _gain_first_volume(root: str, levels=(1, 4), grid: int = GRID) -> tuple[SimpleNamespace, SimpleNamespace]:
+    transform, filter_node = _volume(root, grid=grid)
+    pyramid = filter_node.TilePyramid
+    pyramid.Levels = [_Level(Downsample=d, FullPath=os.path.join(root, f'{d:03d}')) for d in levels]
+    for level in pyramid.Levels:
+        os.makedirs(level.FullPath, exist_ok=True)
+    _write_tiles(pyramid, RAMP, grid)
+    filter_node.attrib[noise_crush.GAIN_FIRST_ATTRIB] = '1'
+    return transform, filter_node
+
+
+def test_gain_first_filter_without_a_field_is_measured_once():
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _gain_first_volume(root)
+        assert tilegains.TileGains(transform, filter_node, Downsample=1, CrushedOnly=True,
+                                   SkipIfCurrent=True) is filter_node
+        _record(filter_node)
+        attrib = filter_node.attrib
+        assert attrib['TileShadingSource'] == 'Backfill:Stage:4'
+        assert attrib['TileShadingFlagged'] == 'True'
+        assert attrib['TileShadingTiles'] == str(GRID * GRID)
+        truth = tile_shading.evaluate(RAMP, 32, 32)
+        assert np.abs(tile_shading.evaluate(tile_shading.parse_coefficients(attrib['TileShading']), 32, 32)
+                      - truth).max() < 0.005
+        # No gain is stamped on a gain-first filter's tiles.
+        assert 'TileGainsChecksum' not in attrib
+        level_1 = filter_node.TilePyramid.GetLevel(1).FullPath
+        assert tile_gains.read_gain_png(os.path.join(level_1, '000.png')) is None
+
+        before = dict(attrib)
+        with mock.patch.object(tilegains, '_counts_reader', side_effect=AssertionError('read a tile')):
+            assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
+        assert filter_node.attrib == before
+
+
+def test_gain_first_backfill_uses_the_finest_level_at_4_or_coarser():
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _gain_first_volume(root, levels=(1, 2, 8, 16))
+        assert tilegains.TileGains(transform, filter_node, Downsample=1) is filter_node
+        _record(filter_node)
+        assert filter_node.attrib['TileShadingSource'] == 'Backfill:Stage:8'
+
+
+def test_gain_first_backfill_needs_a_coarse_level_and_enough_tiles():
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _gain_first_volume(root, levels=(1, 2))
+        assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
+        assert not any(key.startswith('TileShading') for key in list(vars(filter_node)) + list(filter_node.attrib))
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _gain_first_volume(root, grid=5)
+        with mock.patch.object(tilegains, '_counts_reader', side_effect=AssertionError('read a tile')):
+            assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
