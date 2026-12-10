@@ -18,8 +18,8 @@ The same reads measure the section's within-tile shading (``nornir_imageregistra
 ``.cursor/plans/tile_shading_correction.plan.md``, method q001335): each tile is reduced to a small block-mean image
 while it is in hand, and after the solve the clipped mean of the gain-corrected reductions is fitted with a degree-2
 surface. The field and its check are logged for every section and recorded on crushed filters (:func:`RecordShading`).
-Gain-first filters are measured at import instead (``importers.shared.SolveImportTileGains``). Nothing applies the
-field yet.
+Gain-first filters are measured at import instead (``importers.shared.SolveImportTileGains``). Assemble and
+AssembleTiles divide a flagged section's tiles by the field (``tile_shading.applied_coefficients``).
 """
 from __future__ import annotations
 
@@ -43,15 +43,15 @@ GAIN_REWRITE_TOLERANCE = 0.005
 #: A rerun keeps the recorded shade field when the new one differs from it nowhere by more than this (relative to a
 #: mean of 1; RC3-v2's quantum is about 1.5% of the mean, so this is under 0.01 q).
 SHADING_KEEP_TOLERANCE = 1e-4
-#: A kept field's recorded range is re-judged when it differs from the new one by more than this many quanta: it was
-#: judged in another quantum (before 2026-12-10, the level rule's level-4 step, a quarter of today's).
+#: A kept field's recorded range (a diagnostic) is rewritten when it differs from the new one by more than this many
+#: quanta: it was measured in another quantum (before 2026-12-10, the level rule's level-4 step, a quarter of today's).
 SHADING_REJUDGE_QUANTA = 0.05
 #: Gain-first backfill measures the field on the finest pyramid level at this downsample or coarser (q001335 measured
-#: at level 4).
+#: at level 4); when none has the tiles, this level is built from a finer one.
 SHADING_BACKFILL_DOWNSAMPLE = 4
 #: Filter attributes of the recorded shade field (see :func:`RecordShading`).
-SHADING_ATTRIBS = ('TileShading', 'TileShadingTiles', 'TileShadingRangeQ', 'TileShadingFlagged', 'TileShadingSource',
-                   'TileShadingChecksum')
+SHADING_ATTRIBS = ('TileShading', 'TileShadingTiles', 'TileShadingRangeQ', 'TileShadingMeanCode', 'TileShadingFlagged',
+                   'TileShadingSource', 'TileShadingChecksum')
 #: Concurrent tile reads and chunk rewrites over the NAS.
 _GAIN_IO_WORKERS = 16
 #: Legacy 8-bit tiles: values at or beyond these are clipped (black background, saturation), not measurements.
@@ -139,33 +139,38 @@ def RecordShading(filter_node, field: tile_shading.ShadeField | None, tiles: int
     """
     Log a section's shade field and record it on the filter; True when the filter's attributes changed.
 
-    Recorded on crushed filters only (an uncrushed filter has no quantum to judge the range in: logged only):
+    Recorded on crushed filters only (an uncrushed filter has no quantum to judge the field in: logged only):
 
     - ``TileShading``: the normalized degree-2 coefficients (``tile_shading.TERMS`` order; the surface over the tile
       with x, y in [-1, 1], mean 1). No image is written: six numbers define the field exactly at any tile size and
       level, a reader needs no extra file, and ShadeCorrect's ``Correction.png`` stays the LM pipelines' own;
-    - ``TileShadingTiles``, ``TileShadingRangeQ`` (range in quanta of :func:`shading_quantum`) and
-      ``TileShadingFlagged``;
+    - ``TileShadingTiles``, ``TileShadingRangeQ`` (range in quanta of :func:`shading_quantum`, a diagnostic) and
+      ``TileShadingMeanCode`` (the section's mean as a code position in those quanta, what the flag is judged at);
+    - ``TileShadingFlagged``: the flag rule, judged from the recorded attributes alone (:func:`RejudgeShading`);
     - ``TileShadingSource`` (what it was measured from) and ``TileShadingChecksum`` (digest of the coefficients and
-      tile count), the field's TileGainsChecksum: readers that apply it can tell when it changed.
+      tile count), the field's TileGainsChecksum: readers that apply it can tell when it changed. A flag that changes
+      changes the applied checksum (``tile_shading.applied_checksum``), so assembled images rebuild either way.
 
     A new field within ``SHADING_KEEP_TOLERANCE`` of the recorded one keeps the record (a rerun on the same tiles
-    changes nothing), except that a recorded range more than ``SHADING_REJUDGE_QUANTA`` off the new one (judged in
-    another quantum) is re-judged: ``TileShadingRangeQ`` and ``TileShadingFlagged`` are rewritten, the coefficients
-    and checksum kept. A section with too few tiles is logged, records nothing and loses any field it had.
+    changes nothing): its coefficients, checksum and mean code stay, so the flag does not flip between reruns. A kept
+    record without a mean code (recorded before 2026-12-10) takes the new field's; a recorded range more than
+    ``SHADING_REJUDGE_QUANTA`` off the new one (measured in another quantum) is rewritten. Either way the flag is
+    re-judged under today's rule. A section with too few tiles is logged, records nothing and loses any field it had.
     """
     name = getattr(filter_node, 'FullPath', '')
-    quantum = shading_quantum(filter_node)
+    params = crushlevels.filter_crush_params(filter_node)
+    quantum = noise_crush.shading_quantum(params)
+    offset = float(params.offset) if params is not None else 0.0
     if field is None:
         logger.info(f"TileShading {name}: {tiles} tiles, fewer than {tile_shading.MIN_TILES} with data: not measured")
         return _set_attributes(filter_node, {}, remove=SHADING_ATTRIBS)  # a field of other tiles no longer holds
-    message = f"TileShading {name} ({source}): {field.describe(quantum)}"
+    message = f"TileShading {name} ({source}): {field.describe(quantum, offset)}"
     logger.info(message)
     prettyoutput.Log(message)
     if quantum is None:
         return False
-    judged = {'TileShadingRangeQ': f"{field.range_quanta(quantum):.2f}",
-              'TileShadingFlagged': str(field.flagged(quantum))}
+    range_q = f"{field.range_quanta(quantum):.2f}"
+    mean_code = tile_shading.format_mean_code(field.mean_code(quantum, offset))
     recorded = filter_node.attrib.get('TileShading')
     if recorded and filter_node.attrib.get('TileShadingTiles') == str(field.tiles) and \
             'TileShadingChecksum' in filter_node.attrib:
@@ -175,21 +180,78 @@ def RecordShading(filter_node, field: tile_shading.ShadeField | None, tiles: int
         except ValueError:
             kept = False
         if kept:
-            return _set_attributes(filter_node, judged) if _judged_elsewhere(filter_node, field, quantum) else False
+            updates = {}
+            if 'TileShadingMeanCode' not in filter_node.attrib:
+                updates['TileShadingMeanCode'] = mean_code
+            if _range_measured_elsewhere(filter_node, field, quantum):
+                updates['TileShadingRangeQ'] = range_q
+            return _set_judged(filter_node, recorded, filter_node.attrib.get('TileShadingMeanCode', mean_code),
+                               updates, logger)
     text = field.coefficients_text()
-    return _set_attributes(filter_node, {
+    return _set_judged(filter_node, text, mean_code, {
         'TileShading': text,
         'TileShadingTiles': str(field.tiles),
-        **judged,
+        'TileShadingRangeQ': range_q,
+        'TileShadingMeanCode': mean_code,
         'TileShadingSource': source,
-        'TileShadingChecksum': tile_shading.coefficients_checksum(text, field.tiles)})
+        'TileShadingChecksum': tile_shading.coefficients_checksum(text, field.tiles)}, logger)
 
 
-def _judged_elsewhere(filter_node, field: tile_shading.ShadeField, quantum: float) -> bool:
+def RejudgeShading(filter_node, logger: logging.Logger) -> bool:
     """
-    True when a kept field's recorded range was judged in another quantum (off by more than
-    ``SHADING_REJUDGE_QUANTA``; see :func:`RecordShading`). A range within it keeps its flag, so a field near the
-    threshold does not flip on every rerun.
+    Set ``TileShadingFlagged`` from the recorded field under the flag rule (:func:`_judge`); True when the flag changed.
+    Reads no tile, so it runs on every TileGains visit, and a record is judged the same way however often it is.
+
+    A record without a mean code (recorded before 2026-12-10, judged by the old 2 q range threshold) or on an uncrushed
+    filter is left alone: False. Its caller re-measures the mean code (:func:`TileGains`, :func:`BackfillGainFirstShading`).
+    """
+    text = filter_node.attrib.get('TileShading')
+    mean_code = filter_node.attrib.get('TileShadingMeanCode')
+    if not text or mean_code is None:
+        return False
+    return _set_judged(filter_node, text, mean_code, {}, logger)
+
+
+def _judge(filter_node, text: str, mean_code: str, logger: logging.Logger) -> bool | None:
+    """
+    The flag rule (``tile_shading.flagged``, James 2026-12-10): the correction of a uniform tile at the recorded mean
+    code takes more than one code over the tile. Judged from the recorded strings (coefficients ``text``, ``mean_code``)
+    and the filter's level-1 crush step and offset. None for an uncrushed filter; False, with a warning, for a field
+    that is not positive over the tile.
+    """
+    params = crushlevels.filter_crush_params(filter_node)
+    quantum = noise_crush.shading_quantum(params)
+    if params is None or quantum is None:
+        return None
+    try:
+        return tile_shading.flagged(tile_shading.parse_coefficients(text), float(mean_code),
+                                    tile_shading.code_half(quantum, float(params.offset)))
+    except ValueError as error:
+        logger.warning(f"TileShading {getattr(filter_node, 'FullPath', '')}: {error}; not flagged")
+        return False
+
+
+def _set_judged(filter_node, text: str, mean_code: str, values: dict[str, str], logger: logging.Logger) -> bool:
+    """Set ``values`` and the flag :func:`_judge` gives the field (``text``, ``mean_code``); True when anything changed."""
+    flag = _judge(filter_node, text, mean_code, logger)
+    if flag is None:
+        return _set_attributes(filter_node, values)
+    before = filter_node.attrib.get('TileShadingFlagged')
+    if before is not None and before != str(flag) and 'TileShading' not in values:
+        logger.info(f"TileShading {getattr(filter_node, 'FullPath', '')}: re-judged at mean code {mean_code}: "
+                    f"flagged {before} -> {flag}")
+    return _set_attributes(filter_node, {**values, 'TileShadingFlagged': str(flag)})
+
+
+def _has_mean_code(filter_node) -> bool:
+    """True when the filter has no recorded field, or one with its mean code (judged under today's rule)."""
+    return 'TileShading' not in filter_node.attrib or 'TileShadingMeanCode' in filter_node.attrib
+
+
+def _range_measured_elsewhere(filter_node, field: tile_shading.ShadeField, quantum: float) -> bool:
+    """
+    True when a kept field's recorded range was measured in another quantum (off by more than
+    ``SHADING_REJUDGE_QUANTA``; see :func:`RecordShading`). A range within it is kept, so a rerun changes nothing.
     """
     try:
         recorded = float(filter_node.attrib.get('TileShadingRangeQ', 'nan'))
@@ -261,10 +323,21 @@ def BackfillGainFirstShading(TransformNode, FilterNode, Logger: logging.Logger):
     gains caches written before that have no field, and a cache is not re-solved (that would reread every raw tile).
     Such a filter has no ``TileShading*`` attributes; it is measured once here from the tiles of its finest pyramid
     level at downsample 4 or coarser (RC3: 4-10 s a section at level 4), and recorded like any other field
-    (:func:`RecordShading`). The codes already carry the import gain, so each tile is divided by gain 1. A filter that
-    has a record, or too few tiles to measure (``tile_shading.MIN_TILES``), is left alone without a read.
+    (:func:`RecordShading`). When no such level has the tiles (RC2-v2: only level 1; or a level left on disk without
+    its node by an interrupted BuildTilePyramids), level 4 is generated from the finest finer level as any stage does
+    with a missing level (``TilePyramid.GetOrCreateLevel``, BuildTilePyramids). The codes already carry the import
+    gain, so each tile is divided by gain 1.
+
+    A filter with a record is re-judged from it without a read (:func:`RejudgeShading`), except a record from before
+    2026-12-10 without its mean code: the tiles are read once for the mean code, and the recorded coefficients and
+    checksum are kept (an import measured them from the raw tiles; a level-4 re-measure differs in the last digits
+    and would rebuild every flagged section). A filter with too few tiles to measure (``tile_shading.MIN_TILES``) is
+    left alone without a read.
     """
-    if any(name in FilterNode.attrib for name in SHADING_ATTRIBS):
+    recorded = 'TileShading' in FilterNode.attrib
+    if recorded and _has_mean_code(FilterNode):
+        return FilterNode if RejudgeShading(FilterNode, Logger) else None
+    if not recorded and any(name in FilterNode.attrib for name in SHADING_ATTRIBS):
         return None
     crush = noise_crush.CrushParams.from_attributes(FilterNode.attrib)
     if crush is None or not FilterNode.HasTilePyramid:
@@ -273,16 +346,10 @@ def BackfillGainFirstShading(TransformNode, FilterNode, Logger: logging.Logger):
     names = {int(os.path.splitext(n)[0]): n for n in mosaic.ImageToTransform}
     if len(names) < tile_shading.MIN_TILES:
         return None
-    levels = sorted((level for level in FilterNode.TilePyramid.Levels
-                     if level.Downsample >= SHADING_BACKFILL_DOWNSAMPLE), key=lambda level: level.Downsample)
-    for level in levels:
-        present = _existing_names(level.FullPath)
-        found = {t: n for t, n in names.items() if n in present}
-        if len(found) >= tile_shading.MIN_TILES:
-            break
-    else:
-        Logger.info(f"TileShading {FilterNode.FullPath}: no pyramid level at downsample "
-                    f"{SHADING_BACKFILL_DOWNSAMPLE} or coarser has the tiles; the field is measured once one does")
+    level, found = _backfill_level(FilterNode, names)
+    if level is None:
+        Logger.error(f"TileShading {FilterNode.FullPath}: level {SHADING_BACKFILL_DOWNSAMPLE} could not be built with "
+                     f"{tile_shading.MIN_TILES} or more of the mosaic's {len(names)} tiles; the field is not measured")
         return None
 
     start = time.perf_counter()
@@ -293,9 +360,48 @@ def BackfillGainFirstShading(TransformNode, FilterNode, Logger: logging.Logger):
             pass  # each tile is reduced into the accumulator as it is read; the counts are not kept
     field = shading.field({})  # the codes already carry the import gain
     Logger.info(f"TileShading {FilterNode.FullPath}: measured from {len(found)} tiles at downsample "
-                f"{int(level.Downsample)} in {time.perf_counter() - start:.1f} s (gain-first, imported without a field)")
+                f"{int(level.Downsample)} in {time.perf_counter() - start:.1f} s (gain-first, "
+                f"{'record without a mean code' if recorded else 'imported without a field'})")
+    if recorded:
+        return FilterNode if _RecordMeanCode(FilterNode, field, Logger) else None
     return FilterNode if RecordShading(FilterNode, field, len(found),
                                        f"Backfill:{TransformNode.Name}:{int(level.Downsample)}", Logger) else None
+
+
+def _backfill_level(FilterNode, names: dict[int, str]):
+    """
+    The finest pyramid level at ``SHADING_BACKFILL_DOWNSAMPLE`` or coarser holding at least ``tile_shading.MIN_TILES``
+    of ``names``, and those tiles; when none does, that level generated from a finer one (``GetOrCreateLevel``). None
+    and an empty dict when even the generated level is short.
+    """
+    pyramid = FilterNode.TilePyramid
+    levels = sorted((level for level in pyramid.Levels if level.Downsample >= SHADING_BACKFILL_DOWNSAMPLE),
+                    key=lambda level: level.Downsample)
+    for level in levels:
+        present = _existing_names(level.FullPath)
+        found = {t: n for t, n in names.items() if n in present}
+        if len(found) >= tile_shading.MIN_TILES:
+            return level, found
+    _, level = pyramid.GetOrCreateLevel(SHADING_BACKFILL_DOWNSAMPLE)
+    if level is None:
+        return None, {}
+    present = _existing_names(level.FullPath)
+    found = {t: n for t, n in names.items() if n in present}
+    return (level, found) if len(found) >= tile_shading.MIN_TILES else (None, {})
+
+
+def _RecordMeanCode(filter_node, field: tile_shading.ShadeField | None, logger: logging.Logger) -> bool:
+    """
+    Give a record from before 2026-12-10 the mean code of a re-measured ``field`` and re-judge it; the recorded
+    coefficients, range and checksum are kept. True when the filter changed.
+    """
+    params = crushlevels.filter_crush_params(filter_node)
+    quantum = noise_crush.shading_quantum(params)
+    if field is None or params is None or quantum is None:
+        return False
+    mean_code = tile_shading.format_mean_code(field.mean_code(quantum, float(params.offset)))
+    return _set_judged(filter_node, filter_node.attrib['TileShading'], mean_code,
+                       {'TileShadingMeanCode': mean_code}, logger)
 
 
 def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Logger | None = None,
@@ -337,8 +443,10 @@ def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Lo
         Logger.info(f"TileGains: {FilterNode.FullPath} has gains from {stamped_from.split(':')[0]}; kept")
         return None
     if _as_bool(SkipIfCurrent) and FilterNode.attrib.get('TileGainsSource') == source and \
-            'TileGainsChecksum' in FilterNode.attrib:
-        return None
+            'TileGainsChecksum' in FilterNode.attrib and _has_mean_code(FilterNode):
+        # Current gains: the recorded shade field is only re-judged (no read). A record without its mean code
+        # (before 2026-12-10) is re-measured below, once.
+        return FilterNode if RejudgeShading(FilterNode, Logger) else None
     if not FilterNode.HasTilePyramid:
         Logger.warning(f"TileGains: {FilterNode.FullPath} has no tile pyramid")
         return None
@@ -346,8 +454,13 @@ def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Lo
     pyramid = FilterNode.TilePyramid
     level = pyramid.GetLevel(Downsample)
     if level is None:
-        Logger.warning(f"TileGains: {pyramid.FullPath} has no level {Downsample}")
-        return None
+        # A missing level is generated from the finest finer level, as every stage does (BuildTilePyramids); also a
+        # level whose tiles are on disk without its node (an interrupted BuildTilePyramids).
+        Logger.info(f"TileGains: {pyramid.FullPath} has no level {Downsample}; building it from a finer level")
+        _, level = pyramid.GetOrCreateLevel(Downsample)
+        if level is None:
+            Logger.error(f"TileGains: {pyramid.FullPath} has no level {Downsample} and it could not be built")
+            return None
     level_path = level.FullPath
 
     crush = noise_crush.CrushParams.from_attributes(FilterNode.attrib)

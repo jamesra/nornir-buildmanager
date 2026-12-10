@@ -1,7 +1,7 @@
 """TileGains measures the within-tile shading from the tiles it reads for the gains, and records it on the filter.
 
-Plan: ``.cursor/plans/tile_shading_correction.plan.md``; method James q001335 (clipped mean, degree-2 surface,
-flag above about 2 crush quanta).
+Plan: ``.cursor/plans/tile_shading_correction.plan.md``; method James q001335 (clipped mean, degree-2 surface); flag
+rule James 2026-12-10 (the correction of a uniform tile at the mean code takes more than one code).
 """
 from __future__ import annotations
 
@@ -16,7 +16,17 @@ import nornir_imageregistration
 import numpy as np
 import pytest
 from nornir_buildmanager.importers import shared
+from nornir_buildmanager.operations import tile as tile_ops
 from nornir_buildmanager.operations import tilegains
+from nornir_buildmanager.volumemanager import (
+    BlockNode,
+    ChannelNode,
+    FilterNode,
+    LevelNode,
+    SectionNode,
+    TilePyramidNode,
+    VolumeManager,
+)
 from nornir_imageregistration import noise_crush, tile_gains, tile_shading
 from nornir_imageregistration.transforms.rigid import RigidNoRotation
 
@@ -295,11 +305,7 @@ def test_gain_first_backfill_uses_the_finest_level_at_4_or_coarser():
         assert filter_node.attrib['TileShadingSource'] == 'Backfill:Stage:8'
 
 
-def test_gain_first_backfill_needs_a_coarse_level_and_enough_tiles():
-    with tempfile.TemporaryDirectory() as root:
-        transform, filter_node = _gain_first_volume(root, levels=(1, 2))
-        assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
-        assert not any(key.startswith('TileShading') for key in list(vars(filter_node)) + list(filter_node.attrib))
+def test_gain_first_backfill_needs_enough_tiles():
     with tempfile.TemporaryDirectory() as root:
         transform, filter_node = _gain_first_volume(root, grid=5)
         with mock.patch.object(tilegains, '_counts_reader', side_effect=AssertionError('read a tile')):
@@ -376,3 +382,146 @@ def test_tilegains_import_and_backfill_give_the_same_range_in_quanta():
     for name, range_q in ranges.items():
         assert range_q == pytest.approx(true_range, rel=0.05), (name, ranges)
     assert max(ranges.values()) - min(ranges.values()) < 0.05 * true_range, ranges
+
+
+# The flag rule (James, 2026-12-10): records carry the mean code and are re-judged from it, without a read.
+
+def test_the_record_carries_the_mean_code_and_the_flag_follows_it(volume):
+    transform, filter_node = volume
+    tilegains.TileGains(transform, filter_node, Downsample=1)
+    _record(filter_node)
+    attrib = filter_node.attrib
+    mean_code = float(attrib['TileShadingMeanCode'])
+    assert mean_code == pytest.approx(LEVEL / QUANTUM, rel=0.02)  # 100 codes of 100 counts
+    coefficients = tile_shading.parse_coefficients(attrib['TileShading'])
+    assert attrib['TileShadingFlagged'] == str(tile_shading.flagged(coefficients, mean_code))
+
+
+def _shading(filter_node: SimpleNamespace) -> dict[str, str]:
+    return {k: v for k, v in filter_node.attrib.items() if k.startswith('TileShading')}
+
+
+def test_a_record_from_before_the_rule_is_re_measured_once_for_its_mean_code(volume):
+    """An old record (no mean code, judged by the 2 q range) gets its mean code and today's flag; no new field."""
+    transform, filter_node = volume
+    tilegains.TileGains(transform, filter_node, Downsample=1)
+    _record(filter_node)
+    now = _shading(filter_node)
+    del filter_node.attrib['TileShadingMeanCode']
+    filter_node.attrib['TileShadingFlagged'] = 'False'
+    assert tilegains.TileGains(transform, filter_node, Downsample=1, CrushedOnly=True,
+                               SkipIfCurrent=True) is filter_node
+    _record(filter_node)
+    assert _shading(filter_node) == now
+    # Judged under the rule from then on without a read, also when a flag was written by an older rule.
+    filter_node.attrib['TileShadingFlagged'] = 'False'
+    with mock.patch.object(tilegains, '_counts_reader', side_effect=AssertionError('read a tile')):
+        assert tilegains.TileGains(transform, filter_node, Downsample=1, CrushedOnly=True,
+                                   SkipIfCurrent=True) is filter_node
+        _record(filter_node)
+        assert _shading(filter_node) == now
+        assert tilegains.TileGains(transform, filter_node, Downsample=1, CrushedOnly=True, SkipIfCurrent=True) is None
+
+
+def test_a_flag_change_changes_the_applied_checksum(volume):
+    """Readers rebuild when the flag turns on or off: the applied checksum follows the flag."""
+    transform, filter_node = volume
+    tilegains.TileGains(transform, filter_node, Downsample=1)
+    _record(filter_node)
+    attrib = dict(filter_node.attrib)
+    assert tile_shading.applied_checksum(attrib) == attrib['TileShadingChecksum']
+    assert tile_shading.applied_checksum(dict(attrib, TileShadingFlagged='False')) is None
+
+
+def test_gain_first_record_without_a_mean_code_keeps_its_field():
+    """A gain-first record from the import: the backfill reads level 4 once for the mean code, nothing else changes."""
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _gain_first_volume(root)
+        tilegains.TileGains(transform, filter_node, Downsample=1)
+        _record(filter_node)
+        imported = dict(_shading(filter_node), TileShadingSource='Import:abc', TileShadingFlagged='False')
+        # The import measured the raw tiles: its coefficients differ from level 4's in the last digits.
+        coefficients = list(tile_shading.parse_coefficients(imported['TileShading']))
+        coefficients[2] += 0.001
+        imported['TileShading'] = tile_shading.format_coefficients(coefficients)
+        imported['TileShadingChecksum'] = tile_shading.coefficients_checksum(imported['TileShading'], GRID * GRID)
+        mean_code = imported.pop('TileShadingMeanCode')
+        filter_node.attrib.update(imported)
+        assert tilegains.TileGains(transform, filter_node, Downsample=1) is filter_node
+        _record(filter_node)
+        assert _shading(filter_node) == dict(imported, TileShadingMeanCode=mean_code, TileShadingFlagged='True')
+        with mock.patch.object(tilegains, '_counts_reader', side_effect=AssertionError('read a tile')):
+            assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
+
+
+# A requested pyramid level that is missing is generated from a finer one (James: "When a requested pyramid level is
+# missing in nornir the standard practice is to generate it if a higher resolution level exists").
+
+def _real_volume(root: str, gain_first: bool) -> tuple[SimpleNamespace, Any]:
+    """A volume with one crushed filter whose pyramid has only level 1 (RC2-v2's gain-first filters)."""
+    raw = _flat_gain_raw_tiles(RAMP)
+    volume = VolumeManager.Load(root, Create=True)
+    assert volume is not None
+    (_, block) = volume.UpdateOrAddChildByAttrib(BlockNode.Create('TEM'), 'Name')
+    (_, section) = block.UpdateOrAddChildByAttrib(SectionNode.Create(600), 'Number')
+    (_, channel) = section.UpdateOrAddChildByAttrib(ChannelNode.Create('TEM'), 'Name')
+    (_, filter_node) = channel.UpdateOrAddChildByAttrib(FilterNode.Create('Quantized'), 'Name')
+    shared.SetFilterCrushAttributes(filter_node, PARAMS)
+    shared.SetFilterCodeHistogram(filter_node, _code_histogram(raw), (0.001, 0.999))
+    if gain_first:
+        filter_node.attrib[noise_crush.GAIN_FIRST_ATTRIB] = '1'
+    filter_node.append(TilePyramidNode.Create(NumberOfTiles=len(raw)))
+    pyramid = filter_node.TilePyramid
+    assert pyramid is not None
+    pyramid.UpdateOrAddChildByAttrib(LevelNode.Create(1), 'Downsample')
+    level_dir = os.path.join(pyramid.FullPath, '001')
+    os.makedirs(level_dir, exist_ok=True)
+    for tile, counts in raw.items():
+        noise_crush.save_crushed_png(os.path.join(level_dir, f'{tile:03d}.png'), noise_crush.crush(counts, PARAMS),
+                                     PARAMS)
+    VolumeManager.Save(volume)
+    mosaic = nornir_imageregistration.Mosaic({f'{tile:03d}.png': RigidNoRotation(np.array(offset, dtype=float))
+                                              for tile, offset in _offsets(GRID).items()})
+    mosaic_path = os.path.join(root, 'Stage.mosaic')
+    mosaic.SaveToMosaicFile(mosaic_path)
+    return SimpleNamespace(Name='Stage', attrib={'Checksum': 'abc'}, FullPath=mosaic_path), filter_node
+
+
+def _level_tiles(filter_node, downsample: int) -> int:
+    folder = os.path.join(filter_node.TilePyramid.FullPath, f'{downsample:03d}')
+    return len([n for n in os.listdir(folder) if n.endswith('.png')]) if os.path.isdir(folder) else 0
+
+
+def test_gain_first_backfill_builds_level_4_from_level_1():
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _real_volume(root, gain_first=True)
+        assert filter_node.TilePyramid.GetLevel(4) is None
+        assert tilegains.TileGains(transform, filter_node, Downsample=1, CrushedOnly=True,
+                                   SkipIfCurrent=True) is filter_node
+        assert filter_node.TilePyramid.GetLevel(4) is not None
+        assert _level_tiles(filter_node, 4) == GRID * GRID
+        assert filter_node.attrib['TileShadingSource'] == 'Backfill:Stage:4'
+        assert filter_node.attrib['TileShadingFlagged'] == 'True'
+
+
+def test_gain_first_backfill_registers_a_level_left_without_its_node():
+    """An interrupted BuildTilePyramids: level-4 tiles on disk, no Level node. The level is registered, then read."""
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _real_volume(root, gain_first=True)
+        pyramid = filter_node.TilePyramid
+        tile_ops.BuildTilePyramids(PyramidNode=pyramid, Levels=[1, 4])
+        pyramid.remove(pyramid.GetLevel(4))
+        assert pyramid.GetLevel(4) is None and _level_tiles(filter_node, 4) == GRID * GRID
+        assert tilegains.TileGains(transform, filter_node, Downsample=1) is filter_node
+        assert pyramid.GetLevel(4) is not None
+        assert filter_node.attrib['TileShadingSource'] == 'Backfill:Stage:4'
+
+
+def test_tilegains_builds_a_missing_requested_level():
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _real_volume(root, gain_first=False)
+        assert tilegains.TileGains(transform, filter_node, Downsample=4) is filter_node
+        assert filter_node.TilePyramid.GetLevel(4) is not None
+        assert _level_tiles(filter_node, 4) == GRID * GRID
+        assert 'TileGainsChecksum' in filter_node.attrib
+        assert filter_node.attrib['TileShadingTiles'] == str(GRID * GRID)
