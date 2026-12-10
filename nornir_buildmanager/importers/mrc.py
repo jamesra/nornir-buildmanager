@@ -705,6 +705,9 @@ class MRCImport:
                     filterObj, crush_params, ContrastCutoffs, LevelObj.FullPath, None, num_tiles,
                     image_ext=OutputImageExt):
                 (yield filterObj)
+            # Within-tile shading measured with the gains (gain-first imports; from the gains cache, no tile read).
+            if shared.RecordImportShading(filterObj, import_gains, logger):
+                (yield filterObj)
             return
 
         # Wait for the staged local copy only when tiles are missing: a restarted import walks
@@ -746,6 +749,10 @@ class MRCImport:
                 filterObj, crush_params, ContrastCutoffs, LevelObj.FullPath,
                 crush_stats if crush_stats is not None and crush_stats.tiles > 0 else None, num_tiles,
                 image_ext=OutputImageExt):
+            (yield filterObj)
+
+        # Within-tile shading measured with the gains (gain-first imports): logged, and recorded on crushed filters.
+        if shared.RecordImportShading(filterObj, import_gains, logger):
             (yield filterObj)
 
     @staticmethod

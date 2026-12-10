@@ -13,6 +13,13 @@ lives in its own image metadata, next to the crush step:
   filter node, set only after every tile is stamped, so derived images can tell when the gains change.
 
 Legacy (uncrushed) tiles have no chunk to hold a gain: the solve is logged and nothing is recorded.
+
+The same reads measure the section's within-tile shading (``nornir_imageregistration.tile_shading``; plan
+``.cursor/plans/tile_shading_correction.plan.md``, method q001335): each tile is reduced to a small block-mean image
+while it is in hand, and after the solve the clipped mean of the gain-corrected reductions is fitted with a degree-2
+surface. The field and its check are logged for every section and recorded on crushed filters (:func:`RecordShading`).
+Gain-first filters are measured at import instead (``importers.shared.SolveImportTileGains``). Nothing applies the
+field yet.
 """
 from __future__ import annotations
 
@@ -20,16 +27,27 @@ import functools
 import logging
 import os
 import time
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 
 import nornir_imageregistration
 import numpy as np
-from nornir_imageregistration import noise_crush, tile_gains
+from nornir_imageregistration import noise_crush, tile_gains, tile_shading
 from nornir_shared import files, prettyoutput
 from PIL import Image
 
+from nornir_buildmanager.operations import crushlevels
+
 #: A rerun rewrites tile chunks only when some gain changed by more than this fraction (plan: ~0.5%).
 GAIN_REWRITE_TOLERANCE = 0.005
+#: A rerun keeps the recorded shade field when the new one differs from it nowhere by more than this (relative to a
+#: mean of 1; RC3-v2's level-4 quantum is about 1.7% of the mean, so this is under 0.01 q).
+SHADING_KEEP_TOLERANCE = 1e-4
+#: The shade field's range is judged in crush quanta at this downsample (q001335 measured at level 4).
+SHADING_QUANTUM_DOWNSAMPLE = 4
+#: Filter attributes of the recorded shade field (see :func:`RecordShading`).
+SHADING_ATTRIBS = ('TileShading', 'TileShadingTiles', 'TileShadingRangeQ', 'TileShadingFlagged', 'TileShadingSource',
+                   'TileShadingChecksum')
 #: Concurrent tile reads and chunk rewrites over the NAS.
 _GAIN_IO_WORKERS = 16
 #: Legacy 8-bit tiles: values at or beyond these are clipped (black background, saturation), not measurements.
@@ -71,11 +89,12 @@ def mosaic_placements(mosaic: nornir_imageregistration.Mosaic, tile_height: floa
 
 
 def _counts_reader(level_path: str, names: dict[int, str], crush: noise_crush.CrushParams | None,
-                   cutoffs: tuple[float, float] | None):
+                   cutoffs: tuple[float, float] | None, shading: tile_shading.ShadeAccumulator | None = None):
     """Reader returning a tile in counts (clipped pixels 0). Crushed: inflate codes; legacy: undo the contrast stretch.
 
     A crushed tile is decoded with the parameters in its own ``nornir_crush`` chunk when it has one: levels coarser
-    than 1 have their own step and offset (``crushlevels``), not the filter's.
+    than 1 have their own step and offset (``crushlevels``), not the filter's. With ``shading``, each tile is also
+    reduced into it while it is in hand (no-data pixels left out), so the shade field needs no second read.
     """
 
     def read(tile: int) -> np.ndarray:
@@ -85,15 +104,97 @@ def _counts_reader(level_path: str, names: dict[int, str], crush: noise_crush.Cr
         if crush is not None:
             held = noise_crush.CrushParams.from_json(chunk_text) if chunk_text else crush
             counts = noise_crush.uncrush(values, held, dtype=np.float32)
-            counts[(values == 0) | (values >= held.max_code)] = 0.0
-            return counts
-        values = values.astype(np.float32)
-        lo, hi = cutoffs if cutoffs is not None else (0.0, 255.0)
-        counts = lo + values * ((hi - lo) / 255.0)
-        counts[(values <= _LEGACY_CLIP_LOW) | (values >= _LEGACY_CLIP_HIGH)] = 0.0
+            no_data = (values == 0) | (values >= held.max_code)
+        else:
+            values = values.astype(np.float32)
+            lo, hi = cutoffs if cutoffs is not None else (0.0, 255.0)
+            counts = lo + values * ((hi - lo) / 255.0)
+            no_data = (values <= _LEGACY_CLIP_LOW) | (values >= _LEGACY_CLIP_HIGH)
+        counts[no_data] = 0.0
+        if shading is not None:
+            shading.add(tile, counts, ~no_data)
         return counts
 
     return read
+
+
+def shading_quantum(filter_node) -> float | None:
+    """
+    The crush quantum (counts) a shade field's range is judged in: the filter's step at downsample 4.
+
+    The threshold (``tile_shading.FLAG_RANGE_QUANTA``) was set from RC3-v2's level-4 tiles (q001335), so the quantum is
+    the level-4 step of the level rule (``crushlevels``) whatever level the field was measured on; without a code
+    histogram, its noise term ``k * sigma / 4``. None for an uncrushed filter (no quantum: logged, not flagged).
+    """
+    params = crushlevels.level_params(filter_node, SHADING_QUANTUM_DOWNSAMPLE)
+    if params is not None:
+        return float(params.step)
+    params = crushlevels.filter_crush_params(filter_node)
+    if params is None:
+        return None
+    return float(params.k * params.sigma / SHADING_QUANTUM_DOWNSAMPLE) or float(params.step)
+
+
+def RecordShading(filter_node, field: tile_shading.ShadeField | None, tiles: int, source: str,
+                  logger: logging.Logger) -> bool:
+    """
+    Log a section's shade field and record it on the filter; True when the filter's attributes changed.
+
+    Recorded on crushed filters only (an uncrushed filter has no quantum to judge the range in: logged only):
+
+    - ``TileShading``: the normalized degree-2 coefficients (``tile_shading.TERMS`` order; the surface over the tile
+      with x, y in [-1, 1], mean 1). No image is written: six numbers define the field exactly at any tile size and
+      level, a reader needs no extra file, and ShadeCorrect's ``Correction.png`` stays the LM pipelines' own;
+    - ``TileShadingTiles``, ``TileShadingRangeQ`` (range in level-4 quanta) and ``TileShadingFlagged``;
+    - ``TileShadingSource`` (what it was measured from) and ``TileShadingChecksum`` (digest of the coefficients and
+      tile count), the field's TileGainsChecksum: readers that apply it can tell when it changed.
+
+    A new field within ``SHADING_KEEP_TOLERANCE`` of the recorded one keeps the record (a rerun on the same tiles
+    changes nothing). A section with too few tiles is logged, records nothing and loses any field it had.
+    """
+    name = getattr(filter_node, 'FullPath', '')
+    quantum = shading_quantum(filter_node)
+    if field is None:
+        logger.info(f"TileShading {name}: {tiles} tiles, fewer than {tile_shading.MIN_TILES} with data: not measured")
+        return _set_attributes(filter_node, {}, remove=SHADING_ATTRIBS)  # a field of other tiles no longer holds
+    message = f"TileShading {name} ({source}): {field.describe(quantum)}"
+    logger.info(message)
+    prettyoutput.Log(message)
+    if quantum is None:
+        return False
+    recorded = filter_node.attrib.get('TileShading')
+    if recorded and filter_node.attrib.get('TileShadingTiles') == str(field.tiles) and \
+            'TileShadingChecksum' in filter_node.attrib:
+        try:
+            kept = tile_shading.max_difference(tile_shading.parse_coefficients(recorded), field.coefficients) <= \
+                SHADING_KEEP_TOLERANCE
+        except ValueError:
+            kept = False
+        if kept:
+            return False
+    text = field.coefficients_text()
+    return _set_attributes(filter_node, {
+        'TileShading': text,
+        'TileShadingTiles': str(field.tiles),
+        'TileShadingRangeQ': f"{field.range_quanta(quantum):.2f}",
+        'TileShadingFlagged': str(field.flagged(quantum)),
+        'TileShadingSource': source,
+        'TileShadingChecksum': tile_shading.coefficients_checksum(text, field.tiles)})
+
+
+def _set_attributes(node, values: dict[str, str], remove: Iterable[str] = ()) -> bool:
+    """Set ``values`` on ``node`` and drop the other ``remove`` attributes; True when anything changed."""
+    changed = False
+    for key in remove:
+        if key not in values and key in node.attrib:
+            del node.attrib[key]
+            changed = True
+    for key, value in values.items():
+        if node.attrib.get(key) != value:
+            # Attribute assignment (not .attrib[...]) marks the node changed, so the pipeline's save writes it.
+            setattr(node, key, value)
+            changed = True
+    return changed
 
 
 def _stored_gains(level_path: str, names: dict[int, str]) -> dict[int, float] | None:
@@ -206,7 +307,9 @@ def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Lo
     start = time.perf_counter()
     # Full-resolution tiles are 16x the pixels of level 4: fewer readers in flight keep memory near 1 GB.
     workers = _GAIN_IO_WORKERS if Downsample >= 2 else _GAIN_IO_WORKERS // 2
-    result = tile_gains.compute_tile_gains(placements, _counts_reader(level_path, names, crush, cutoffs),
+    # The shade field is measured from the same reads (tile_shading): each tile is reduced while it is in hand.
+    shading = tile_shading.ShadeAccumulator(placements) if len(placements) >= tile_shading.MIN_TILES else None
+    result = tile_gains.compute_tile_gains(placements, _counts_reader(level_path, names, crush, cutoffs, shading),
                                            Downsample, low=0.5, high=float('inf'), max_workers=workers)
     elapsed = time.perf_counter() - start
 
@@ -220,7 +323,10 @@ def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Lo
     prettyoutput.Log(message)
 
     if crush is None:
-        return None  # legacy tiles have no chunk to hold a gain
+        # Legacy tiles have no chunk to hold a gain, and no quantum to judge a shade field in: both are only logged.
+        RecordShading(FilterNode, shading.field(result.gains) if shading is not None else None, len(placements),
+                      f"TileGains:{source}", Logger)
+        return None
 
     # Keep the gains the tiles already carry when none moved by more than the tolerance (no rewrite of every PNG).
     stored = _stored_gains(level_path, names)
@@ -243,8 +349,12 @@ def TileGains(TransformNode, FilterNode, Downsample: int = 4, Logger: logging.Lo
     with ThreadPoolExecutor(max_workers=_GAIN_IO_WORKERS) as executor:
         stamped = sum(executor.map(lambda job: tile_gains.stamp_gain_png(*job), jobs))
     Logger.info(f"TileGains: wrote gains into {stamped} of {len(jobs)} tile chunks")
+    # The shade field with the gains the tiles now carry (the kept ones on a rerun, so the same tiles give the same
+    # field); recorded after the tiles are stamped, like TileGainsChecksum.
+    shading_changed = RecordShading(FilterNode, shading.field(gains) if shading is not None else None,
+                                    len(placements), f"TileGains:{source}", Logger)
     if previous_checksum == checksum and FilterNode.attrib.get('TileGainsSource') == source:
-        return None
+        return FilterNode if shading_changed else None
 
     # Attribute assignment (not .attrib[...]) marks the node changed, so the pipeline's save writes it.
     FilterNode.TileGainsSource = source

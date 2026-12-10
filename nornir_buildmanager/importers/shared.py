@@ -40,7 +40,7 @@ from nornir_shared.histogram import Histogram
 import nornir_shared.plot as plot
 from nornir_shared import release
 import nornir_pools
-from nornir_imageregistration import io_retry, noise_crush, tile_gains
+from nornir_imageregistration import io_retry, noise_crush, tile_gains, tile_shading
 from nornir_imageregistration.files import mosaicfile
 from nornir_imageregistration.noise_crush import CrushParams
 import numpy as np
@@ -1240,6 +1240,11 @@ class ImportTileGains(NamedTuple):
     residual_mad: float
     pairs_used: int
     saturated: frozenset[int] = frozenset()
+    #: The section's within-tile shading measured from the same reads (``tile_shading``), None when it has fewer
+    #: than ``tile_shading.MIN_TILES`` tiles or the cache was written before the field was measured.
+    shading: tile_shading.ShadeField | None = None
+    #: Tiles the shading was measured over (the section's tile count when it was measured; 0 when unknown).
+    shading_tiles: int = 0
 
     def applied(self, tile: int) -> float:
         """The divisor used for *tile*: its solved gain, or 1 for a tile too dim to amplify or mostly clipped."""
@@ -1294,8 +1299,13 @@ def _load_fresh_gains_cache(gains_cache_path: str, cache_inputs: Sequence[str], 
             return None
         solved = {int(t): float(g) for t, g in meta['gains'].items()}
         saturated = frozenset(int(t) for t in meta['saturated'])
+        # A cache written before the shade field was measured has no 'shading' key: no field (not a re-solve, which
+        # would read every tile of every section again on a restarted import).
+        shading = meta.get('shading')
         return ImportTileGains(solved, _import_gains_checksum(solved, saturated), float(meta['residual_mad']),
-                               int(meta['pairs_used']), saturated)
+                               int(meta['pairs_used']), saturated,
+                               tile_shading.ShadeField.from_dict(shading) if shading else None,
+                               int(meta.get('shading_tiles', 0)))
     except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError, AttributeError):
         return None
 
@@ -1321,6 +1331,33 @@ def is_pixel_decode_error(error: BaseException) -> bool:
     fault.
     """
     return isinstance(error, OSError) and error.errno is None
+
+
+def RecordImportShading(filter_node: FilterNode, import_gains: "ImportTileGains | None",
+                        logger: logging.Logger) -> bool:
+    """Log and record on *filter_node* the shade field measured with the import gains; True when the filter changed.
+
+    Call it once the filter's crush parameters and code histogram are set (the range is judged in level-4 quanta).
+    Gains from a cache written before the field was measured carry none: nothing is recorded, and nothing is read.
+    """
+    if import_gains is None or (import_gains.shading is None and not import_gains.shading_tiles):
+        return False
+    # Imported here: tilegains imports this module lazily.
+    from nornir_buildmanager.operations import tilegains
+
+    return tilegains.RecordShading(filter_node, import_gains.shading, import_gains.shading_tiles,
+                                   f"Import:{import_gains.checksum}", logger)
+
+
+def _reduce_for_shading(shading: tile_shading.ShadeAccumulator, tile: int, image: NDArray) -> None:
+    """Reduce one raw tile (counts; clipped pixels NaN) into ``shading``.
+
+    No-data are the camera's clipped pixels (NaN here) and counts of 0 or less. The crush's code 0 (counts below one
+    step) is not known yet: the step is set after the gains.
+    """
+    values = np.asarray(image, dtype=np.float32)
+    valid = np.isfinite(values) & (values > 0)
+    shading.add(tile, np.where(valid, values, np.float32(0)), valid)
 
 
 def SolveImportTileGains(histogram_cache_path: str,
@@ -1353,6 +1390,8 @@ def SolveImportTileGains(histogram_cache_path: str,
 
     clipped: dict[int, float] = {}
     undecodable: dict[int, str] = {}
+    # The shade field is measured from the same reads: each tile is reduced while it is in hand (tile_shading).
+    shading = tile_shading.ShadeAccumulator(placements) if len(placements) >= tile_shading.MIN_TILES else None
 
     def read_or_blank(tile: int) -> NDArray:
         """The tile, or all NaN (no tissue, so no strip statistic) when its pixel data does not decode."""
@@ -1380,10 +1419,13 @@ def SolveImportTileGains(histogram_cache_path: str,
         clipped[tile] = noise_crush.clipped_fraction(image)
         clip = noise_crush.source_clip_value(np.asarray(image).dtype)
         if clip is None or clipped[tile] == 0.0:
-            return image
-        values = np.asarray(image)
-        out = values.astype(np.float64 if values.dtype.itemsize > 2 else np.float32)
-        out[values == clip] = np.nan
+            out = image
+        else:
+            values = np.asarray(image)
+            out = values.astype(np.float64 if values.dtype.itemsize > 2 else np.float32)
+            out[values == clip] = np.nan
+        if shading is not None:
+            _reduce_for_shading(shading, tile, out)
         return out
 
     started = time.perf_counter()
@@ -1396,6 +1438,9 @@ def SolveImportTileGains(histogram_cache_path: str,
     saturated = frozenset(int(t) for t, f in clipped.items() if f > SATURATED_TILE_FRACTION and int(t) in solved)
     gains = ImportTileGains(solved, _import_gains_checksum(solved, saturated), float(result.residual_mad),
                             int(result.pairs_used), saturated)
+    # Each tile is divided by the gain the crush will divide it by, so the field is that of the crushed tiles.
+    gains = gains._replace(shading=shading.field(gains.applied_gains) if shading is not None else None,
+                           shading_tiles=len(placements))
     values = np.array(list(solved.values())) if solved else np.ones(1)
     label = '' if section_number is None else f"section {section_number}: "
     dim = f", {len(gains.flagged)} tiles too dim to correct" if gains.flagged else ''
@@ -1411,7 +1456,9 @@ def SolveImportTileGains(histogram_cache_path: str,
             'gains': {str(t): g for t, g in solved.items()},
             'residual_mad': gains.residual_mad, 'pairs_used': gains.pairs_used,
             'solve_seconds': round(elapsed, 1), 'tiles_without_pairs': sorted(int(t) for t in result.tiles_without_pairs),
-            'saturated': sorted(saturated)}
+            'saturated': sorted(saturated),
+            'shading': gains.shading.to_dict() if gains.shading is not None else None,
+            'shading_tiles': gains.shading_tiles}
     try:
         os.makedirs(os.path.dirname(gains_cache_path) or '.', exist_ok=True)
         with open(gains_cache_path, 'w', encoding='utf-8') as f:

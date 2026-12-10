@@ -741,6 +741,10 @@ class SerialEMIDocImport:
                 image_ext=OutputImageExt):
             yield filterObj
 
+        # Within-tile shading measured with the gains (gain-first imports): logged, and recorded on crushed filters.
+        if shared.RecordImportShading(filterObj, import_gains, logger):
+            yield filterObj
+
         # A one-time migration used to live here: for volumes whose path contained the
         # substring 'RC3', a stage.mosaic created before 2022-07-18 was deleted to force a
         # reimport. It has been removed (review #156). Four years on, any affected mosaic has
