@@ -102,7 +102,7 @@ class TestSaveTranslateReport(_TempDir):
         report = TranslateReport(review_reasons=['Join between group 0 (553 tiles) and group 1 (300 tiles) ...'])
         node = _FakeTransformNode()
         parent = _FakeParentNode()
-        with mock.patch.object(registration.prettyoutput, 'LogErr') as logged:
+        with mock.patch.object(registration.prettyoutput, 'Log') as logged:
             registration._SaveTranslateReport(report, self.report_path, os.path.basename(self.report_path),
                                               parent, node, None, graph_path='Translated_Prune_Graph.tsv')
         self.assertEqual('1', node.attrib['NeedsReview'])

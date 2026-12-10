@@ -285,8 +285,10 @@ def _SaveTranslateReport(report, report_full_path: str, report_path: str, transf
     if report.needs_review:
         output_transform_node.attrib['NeedsReview'] = '1'
         for reason in report.review_reasons:
+            # A review flag, not a failure: the mosaic is written and NeedsReview marks it (a logged ERROR
+            # turns the run FAILED for users; Dominic capture, 2026-12-10).
             message = f"{output_transform_node.FullPath} needs review: {reason}"
-            prettyoutput.LogErr(message)
+            prettyoutput.Log(message)
             if Logger is not None:
                 Logger.warning(message)
     elif 'NeedsReview' in output_transform_node.attrib:
