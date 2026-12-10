@@ -9,6 +9,7 @@ import json
 import os
 import tempfile
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 import nornir_imageregistration
@@ -20,7 +21,7 @@ from nornir_imageregistration import noise_crush, tile_gains, tile_shading
 from nornir_imageregistration.transforms.rigid import RigidNoRotation
 
 PARAMS = noise_crush.CrushParams(k=2.5, step=100, sigma=40.0, offset=0, bits=8, source_dtype='uint16')
-QUANTUM = PARAMS.k * PARAMS.sigma / 4  # no code histogram in these fixtures: the level-4 noise term
+QUANTUM = float(PARAMS.step)  # the section's level-1 step (noise_crush.shading_quantum)
 LEVEL = 10000.0
 TILE = 128
 PITCH = 100  # 28 px overlap
@@ -169,14 +170,26 @@ def test_a_legacy_filter_records_no_field(volume):
     assert not any(key.startswith('TileShading') for key in vars(filter_node))
 
 
-def test_the_quantum_is_the_level_4_step_of_the_level_rule():
+def test_the_quantum_is_the_level_1_step_with_or_without_the_level_rule():
+    """The unit the 2 q threshold was set in (RC3 round 3): the level-1 step, not the level rule's level-4 step."""
     histogram = np.zeros(PARAMS.max_code + 1)
     histogram[60:140] = 1000
     node = SimpleNamespace(attrib=PARAMS.to_attributes(), CodeHistogram=histogram)
-    assert tilegains.shading_quantum(node) == pytest.approx(
-        noise_crush.level_params(PARAMS, histogram, 4).step)
-    assert tilegains.shading_quantum(SimpleNamespace(attrib=PARAMS.to_attributes())) == pytest.approx(QUANTUM)
+    assert tilegains.shading_quantum(node) == QUANTUM
+    assert tilegains.shading_quantum(SimpleNamespace(attrib=PARAMS.to_attributes())) == QUANTUM
     assert tilegains.shading_quantum(SimpleNamespace(attrib={})) is None
+
+
+def test_a_range_judged_in_another_quantum_is_re_judged_without_a_new_field(volume):
+    """A field recorded before 2026-12-10 (range in level-rule level-4 steps, 4x) gets its range and flag rewritten."""
+    transform, filter_node = volume
+    tilegains.TileGains(transform, filter_node, Downsample=1)
+    _record(filter_node)
+    before = dict(filter_node.attrib)
+    filter_node.attrib['TileShadingRangeQ'] = f"{4 * float(before['TileShadingRangeQ']):.2f}"
+    assert tilegains.TileGains(transform, filter_node, Downsample=1) is filter_node
+    _record(filter_node)
+    assert filter_node.attrib == before
 
 
 # Gain-first imports: the shade field is measured in the import's gain solve and cached with the gains.
@@ -291,3 +304,75 @@ def test_gain_first_backfill_needs_a_coarse_level_and_enough_tiles():
         transform, filter_node = _gain_first_volume(root, grid=5)
         with mock.patch.object(tilegains, '_counts_reader', side_effect=AssertionError('read a tile')):
             assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
+
+
+# One section, three paths (TileGains on a crushed filter, the gain-first import solve, the gain-first backfill from a
+# level-4 pyramid built under the level rule): the same range in quanta.
+
+def _flat_gain_raw_tiles(shade_terms, grid: int = GRID, seed: int = 31) -> dict[int, np.ndarray]:
+    """Raw tiles (counts) cut from one texture, each shaded by ``shade_terms``, all at gain 1, with camera noise."""
+    rng = np.random.default_rng(seed)
+    size = PITCH * (grid - 1) + TILE
+    tissue = LEVEL * (1.0 + 0.1 * rng.standard_normal((size, size)))
+    shade = tile_shading.evaluate(shade_terms, TILE, TILE)
+    return {t: np.clip(tissue[y:y + TILE, x:x + TILE] * shade + rng.normal(0, PARAMS.sigma, (TILE, TILE)), 0, 65535)
+            .astype(np.uint16) for t, (y, x) in _offsets(grid).items()}
+
+
+def _code_histogram(raw: dict[int, np.ndarray]) -> np.ndarray:
+    """The level-1 code histogram of ``raw`` crushed with ``PARAMS`` (a filter's ``CodeHistogram``)."""
+    histogram = np.zeros(PARAMS.max_code + 1, dtype=np.int64)
+    for tile in raw.values():
+        histogram += np.bincount(noise_crush.crush(tile, PARAMS).ravel(), minlength=PARAMS.max_code + 1)
+    return histogram
+
+
+def _pyramid_volume(root: str, raw: dict[int, np.ndarray], levels: tuple[int, ...],
+                    histogram: np.ndarray) -> tuple[SimpleNamespace, SimpleNamespace]:
+    """A crushed filter of ``raw``: level 1 in the section's codes, coarser levels under the level rule."""
+    transform, filter_node = _volume(root)
+    pyramid = filter_node.TilePyramid
+    pyramid.Levels = [_Level(Downsample=d, FullPath=os.path.join(root, f'{d:03d}')) for d in levels]
+    for level in pyramid.Levels:
+        os.makedirs(level.FullPath, exist_ok=True)
+        d = level.Downsample
+        params = noise_crush.level_params(PARAMS, histogram, d)
+        for tile, counts in raw.items():
+            if d == 1:
+                codes = noise_crush.crush(counts, PARAMS)
+            else:
+                means = counts.astype(np.float64).reshape(TILE // d, d, TILE // d, d).mean(axis=(1, 3))
+                codes = noise_crush.quantize_counts(means.astype(np.float32), params)
+            noise_crush.save_crushed_png(os.path.join(level.FullPath, f'{tile:03d}.png'), codes, params)
+    filter_node.CodeHistogram = histogram
+    return transform, filter_node
+
+
+def test_tilegains_import_and_backfill_give_the_same_range_in_quanta():
+    raw = _flat_gain_raw_tiles(RAMP)
+    histogram = _code_histogram(raw)
+    assert noise_crush.level_params(PARAMS, histogram, 4).step < QUANTUM / 3  # the level rule's step is far finer
+    logger = tilegains.logging.getLogger(__name__)
+    with tempfile.TemporaryDirectory() as root:
+        transform, by_tilegains = _pyramid_volume(root, raw, (1,), histogram)
+        assert tilegains.TileGains(transform, by_tilegains, Downsample=1) is by_tilegains
+        _record(by_tilegains)
+    with tempfile.TemporaryDirectory() as tmp:
+        solved = _import_gains(tmp, raw, [])
+        by_import: Any = SimpleNamespace(attrib=PARAMS.to_attributes(), FullPath=tmp, CodeHistogram=histogram)
+        assert shared.RecordImportShading(by_import, solved, logger)
+        _record(by_import)
+    with tempfile.TemporaryDirectory() as root:
+        transform, by_backfill = _pyramid_volume(root, raw, (1, 4), histogram)
+        by_backfill.attrib[noise_crush.GAIN_FIRST_ATTRIB] = '1'
+        assert tilegains.TileGains(transform, by_backfill, Downsample=1) is by_backfill
+        _record(by_backfill)
+        assert by_backfill.attrib['TileShadingSource'] == 'Backfill:Stage:4'
+
+    truth = tile_shading.evaluate(RAMP, 64, 64)
+    true_range = float(truth.max() - truth.min()) * LEVEL / QUANTUM  # 8 q
+    ranges = {name: float(node.attrib['TileShadingRangeQ'])
+              for name, node in (('tilegains', by_tilegains), ('import', by_import), ('backfill', by_backfill))}
+    for name, range_q in ranges.items():
+        assert range_q == pytest.approx(true_range, rel=0.05), (name, ranges)
+    assert max(ranges.values()) - min(ranges.values()) < 0.05 * true_range, ranges

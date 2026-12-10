@@ -1337,7 +1337,8 @@ def RecordImportShading(filter_node: FilterNode, import_gains: "ImportTileGains 
                         logger: logging.Logger) -> bool:
     """Log and record on *filter_node* the shade field measured with the import gains; True when the filter changed.
 
-    Call it once the filter's crush parameters and code histogram are set (the range is judged in level-4 quanta).
+    Call it once the filter's crush parameters are set (the range is judged in their level-1 step,
+    ``tilegains.shading_quantum``).
     Gains from a cache written before the field was measured carry none: nothing is recorded, and nothing is read.
     """
     if import_gains is None or (import_gains.shading is None and not import_gains.shading_tiles):

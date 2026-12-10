@@ -41,10 +41,14 @@ from nornir_buildmanager.operations import crushlevels
 #: A rerun rewrites tile chunks only when some gain changed by more than this fraction (plan: ~0.5%).
 GAIN_REWRITE_TOLERANCE = 0.005
 #: A rerun keeps the recorded shade field when the new one differs from it nowhere by more than this (relative to a
-#: mean of 1; RC3-v2's level-4 quantum is about 1.7% of the mean, so this is under 0.01 q).
+#: mean of 1; RC3-v2's quantum is about 1.5% of the mean, so this is under 0.01 q).
 SHADING_KEEP_TOLERANCE = 1e-4
-#: The shade field's range is judged in crush quanta at this downsample (q001335 measured at level 4).
-SHADING_QUANTUM_DOWNSAMPLE = 4
+#: A kept field's recorded range is re-judged when it differs from the new one by more than this many quanta: it was
+#: judged in another quantum (before 2026-12-10, the level rule's level-4 step, a quarter of today's).
+SHADING_REJUDGE_QUANTA = 0.05
+#: Gain-first backfill measures the field on the finest pyramid level at this downsample or coarser (q001335 measured
+#: at level 4).
+SHADING_BACKFILL_DOWNSAMPLE = 4
 #: Filter attributes of the recorded shade field (see :func:`RecordShading`).
 SHADING_ATTRIBS = ('TileShading', 'TileShadingTiles', 'TileShadingRangeQ', 'TileShadingFlagged', 'TileShadingSource',
                    'TileShadingChecksum')
@@ -120,19 +124,14 @@ def _counts_reader(level_path: str, names: dict[int, str], crush: noise_crush.Cr
 
 def shading_quantum(filter_node) -> float | None:
     """
-    The crush quantum (counts) a shade field's range is judged in: the filter's step at downsample 4.
+    The crush quantum (counts) a shade field's range is judged in: the filter's level-1 step
+    (``noise_crush.shading_quantum``), whatever level the field was measured on and whether or not the filter's
+    pyramid follows the level rule. None for an uncrushed filter (no quantum: logged, not flagged).
 
-    The threshold (``tile_shading.FLAG_RANGE_QUANTA``) was set from RC3-v2's level-4 tiles (q001335), so the quantum is
-    the level-4 step of the level rule (``crushlevels``) whatever level the field was measured on; without a code
-    histogram, its noise term ``k * sigma / 4``. None for an uncrushed filter (no quantum: logged, not flagged).
+    Every path that records a field (TileGains, gain-first imports, the gain-first backfill) goes through
+    :func:`RecordShading`, which judges it with this quantum.
     """
-    params = crushlevels.level_params(filter_node, SHADING_QUANTUM_DOWNSAMPLE)
-    if params is not None:
-        return float(params.step)
-    params = crushlevels.filter_crush_params(filter_node)
-    if params is None:
-        return None
-    return float(params.k * params.sigma / SHADING_QUANTUM_DOWNSAMPLE) or float(params.step)
+    return noise_crush.shading_quantum(crushlevels.filter_crush_params(filter_node))
 
 
 def RecordShading(filter_node, field: tile_shading.ShadeField | None, tiles: int, source: str,
@@ -145,12 +144,15 @@ def RecordShading(filter_node, field: tile_shading.ShadeField | None, tiles: int
     - ``TileShading``: the normalized degree-2 coefficients (``tile_shading.TERMS`` order; the surface over the tile
       with x, y in [-1, 1], mean 1). No image is written: six numbers define the field exactly at any tile size and
       level, a reader needs no extra file, and ShadeCorrect's ``Correction.png`` stays the LM pipelines' own;
-    - ``TileShadingTiles``, ``TileShadingRangeQ`` (range in level-4 quanta) and ``TileShadingFlagged``;
+    - ``TileShadingTiles``, ``TileShadingRangeQ`` (range in quanta of :func:`shading_quantum`) and
+      ``TileShadingFlagged``;
     - ``TileShadingSource`` (what it was measured from) and ``TileShadingChecksum`` (digest of the coefficients and
       tile count), the field's TileGainsChecksum: readers that apply it can tell when it changed.
 
     A new field within ``SHADING_KEEP_TOLERANCE`` of the recorded one keeps the record (a rerun on the same tiles
-    changes nothing). A section with too few tiles is logged, records nothing and loses any field it had.
+    changes nothing), except that a recorded range more than ``SHADING_REJUDGE_QUANTA`` off the new one (judged in
+    another quantum) is re-judged: ``TileShadingRangeQ`` and ``TileShadingFlagged`` are rewritten, the coefficients
+    and checksum kept. A section with too few tiles is logged, records nothing and loses any field it had.
     """
     name = getattr(filter_node, 'FullPath', '')
     quantum = shading_quantum(filter_node)
@@ -162,6 +164,8 @@ def RecordShading(filter_node, field: tile_shading.ShadeField | None, tiles: int
     prettyoutput.Log(message)
     if quantum is None:
         return False
+    judged = {'TileShadingRangeQ': f"{field.range_quanta(quantum):.2f}",
+              'TileShadingFlagged': str(field.flagged(quantum))}
     recorded = filter_node.attrib.get('TileShading')
     if recorded and filter_node.attrib.get('TileShadingTiles') == str(field.tiles) and \
             'TileShadingChecksum' in filter_node.attrib:
@@ -171,15 +175,27 @@ def RecordShading(filter_node, field: tile_shading.ShadeField | None, tiles: int
         except ValueError:
             kept = False
         if kept:
-            return False
+            return _set_attributes(filter_node, judged) if _judged_elsewhere(filter_node, field, quantum) else False
     text = field.coefficients_text()
     return _set_attributes(filter_node, {
         'TileShading': text,
         'TileShadingTiles': str(field.tiles),
-        'TileShadingRangeQ': f"{field.range_quanta(quantum):.2f}",
-        'TileShadingFlagged': str(field.flagged(quantum)),
+        **judged,
         'TileShadingSource': source,
         'TileShadingChecksum': tile_shading.coefficients_checksum(text, field.tiles)})
+
+
+def _judged_elsewhere(filter_node, field: tile_shading.ShadeField, quantum: float) -> bool:
+    """
+    True when a kept field's recorded range was judged in another quantum (off by more than
+    ``SHADING_REJUDGE_QUANTA``; see :func:`RecordShading`). A range within it keeps its flag, so a field near the
+    threshold does not flip on every rerun.
+    """
+    try:
+        recorded = float(filter_node.attrib.get('TileShadingRangeQ', 'nan'))
+    except ValueError:
+        return True
+    return not abs(recorded - field.range_quanta(quantum)) <= SHADING_REJUDGE_QUANTA
 
 
 def _set_attributes(node, values: dict[str, str], remove: Iterable[str] = ()) -> bool:
@@ -258,7 +274,7 @@ def BackfillGainFirstShading(TransformNode, FilterNode, Logger: logging.Logger):
     if len(names) < tile_shading.MIN_TILES:
         return None
     levels = sorted((level for level in FilterNode.TilePyramid.Levels
-                     if level.Downsample >= SHADING_QUANTUM_DOWNSAMPLE), key=lambda level: level.Downsample)
+                     if level.Downsample >= SHADING_BACKFILL_DOWNSAMPLE), key=lambda level: level.Downsample)
     for level in levels:
         present = _existing_names(level.FullPath)
         found = {t: n for t, n in names.items() if n in present}
@@ -266,7 +282,7 @@ def BackfillGainFirstShading(TransformNode, FilterNode, Logger: logging.Logger):
             break
     else:
         Logger.info(f"TileShading {FilterNode.FullPath}: no pyramid level at downsample "
-                    f"{SHADING_QUANTUM_DOWNSAMPLE} or coarser has the tiles; the field is measured once one does")
+                    f"{SHADING_BACKFILL_DOWNSAMPLE} or coarser has the tiles; the field is measured once one does")
         return None
 
     start = time.perf_counter()
