@@ -37,7 +37,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import nornir_imageregistration
 import numpy as np
-from nornir_imageregistration import noise_crush, tile_gains, tile_shading
+from nornir_imageregistration import io_retry, noise_crush, tile_gains, tile_shading
 from nornir_shared import files, prettyoutput
 from PIL import Image
 
@@ -110,10 +110,16 @@ def _counts_reader(level_path: str, names: dict[int, str], crush: noise_crush.Cr
     reduced into it while it is in hand (no-data pixels left out), so the shade field needs no second read.
     """
 
-    def read(tile: int) -> np.ndarray:
-        with Image.open(os.path.join(level_path, names[tile])) as im:
+    def load(path: str) -> tuple[np.ndarray, str | None]:
+        with Image.open(path) as im:
             chunk_text = getattr(im, 'text', {}).get(noise_crush.PNG_TEXT_KEY) if crush is not None else None
-            values = np.asarray(im)
+            return np.asarray(im), chunk_text
+
+    def read(tile: int) -> np.ndarray:
+        path = os.path.join(level_path, names[tile])
+        # storage2 answers EAGAIN under load (RC2 0088, 2026-12-11): retry it like the tile writes do.
+        values, chunk_text = io_retry.call_with_io_retry(lambda: load(path), io_retry.WRITE_ATTEMPTS,
+                                                         io_retry.WRITE_BASE_DELAY, path)
         if crush is not None:
             held = noise_crush.CrushParams.from_json(chunk_text) if chunk_text else crush
             counts = noise_crush.uncrush(values, held, dtype=np.float32)

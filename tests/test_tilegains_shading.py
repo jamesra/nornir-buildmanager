@@ -554,3 +554,24 @@ def test_tilegains_writes_the_field_into_every_tile_with_its_gain(volume):
     assert filter_node.attrib[tilegains.SHADE_CHUNK_ATTRIB] == tile_shading.shade_chunk_checksum(text)
     with mock.patch.object(tile_gains, 'stamp_gain_png', side_effect=AssertionError('separate gain write')):
         assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
+
+
+def test_tile_read_retries_transient_share_errors(tmp_path):
+    """storage2 answers EAGAIN under load (RC2 0088, 2026-12-11); the read retries instead of failing the batch."""
+    from PIL import Image
+
+    Image.fromarray(np.full((4, 4), 50, dtype=np.uint8)).save(tmp_path / '001.png')
+    real_open = Image.open
+    calls = {'n': 0}
+
+    def flaky_open(path, *args, **kwargs):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise BlockingIOError(11, 'Resource temporarily unavailable', str(path))
+        return real_open(path, *args, **kwargs)
+
+    read = tilegains._counts_reader(str(tmp_path), {1: '001.png'}, None, (0.0, 255.0))
+    with mock.patch.object(tilegains.Image, 'open', side_effect=flaky_open):
+        counts = read(1)
+    assert calls['n'] == 2
+    assert counts.shape == (4, 4) and float(counts[0, 0]) == 50.0
