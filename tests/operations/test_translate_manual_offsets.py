@@ -108,6 +108,23 @@ class TestRestoreManualOffsets(_TempDir):
         self.assertFalse(os.path.exists(self.offsets_path))
 
 
+class TestLoadManualOffsetsIfPresent(_TempDir):
+    """The offsets file is checked by opening it: one renamed away after an exists() check is "missing", not a
+    crash (Dominic 2616563, 2026-12-11), so Translate takes the restore path again."""
+
+    def test_a_missing_file_is_none(self):
+        self.assertIsNone(registration._LoadManualOffsetsIfPresent(self.offsets_path))
+
+    def test_a_present_file_is_loaded(self):
+        used = [TileOffset(A=13, B=258, Y=-85.0, X=3490.0, Comment='q001416')]
+        nornir_imageregistration.settings.SaveMosaicOffsets(used, self.offsets_path)
+        self.assertEqual(used, registration._LoadManualOffsetsIfPresent(self.offsets_path))
+
+    def test_a_header_only_file_is_no_offsets(self):
+        nornir_imageregistration.settings.SaveMosaicOffsets(None, self.offsets_path)
+        self.assertEqual([], registration._LoadManualOffsetsIfPresent(self.offsets_path))
+
+
 class TestSaveTranslateReport(_TempDir):
 
     def test_a_join_needing_review_marks_the_transform_and_logs_why(self):

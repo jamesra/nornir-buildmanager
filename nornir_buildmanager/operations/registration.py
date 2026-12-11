@@ -132,8 +132,16 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
         # Rebuilding would silently drop them, so leave the existing mosaic alone.
         return None
 
-    if os.path.exists(manual_offsets_data_node.FullPath):
-        mosaic_offsets = nornir_imageregistration.settings.LoadMosaicOffsets(manual_offsets_data_node.FullPath)
+    mosaic_offsets = _LoadManualOffsetsIfPresent(manual_offsets_data_node.FullPath)
+    if mosaic_offsets is None:
+        # Gone between the check and the open (a rename seen late over CIFS; Dominic 2616563, 2026-12-11): take
+        # the missing-file path again rather than crash, so recorded offsets are restored, not dropped.
+        if not _RestoreManualOffsets(manual_offsets_data_node.FullPath, translate_report_full_path,
+                                     OutputTransformNode, Logger):
+            return None
+        mosaic_offsets = _LoadManualOffsetsIfPresent(manual_offsets_data_node.FullPath)
+
+    if mosaic_offsets is not None:
         settings.known_offsets = mosaic_offsets
     else:
         nornir_imageregistration.settings.SaveMosaicOffsets(None, manual_offsets_data_node.FullPath)
@@ -233,6 +241,14 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
         nornir_pools.ReleaseStagePools()
         return TransformParentNode
     else:
+        return None
+
+
+def _LoadManualOffsetsIfPresent(offsets_path: str) -> list | None:
+    """The offsets in *offsets_path*, or ``None`` when the file does not exist (checked by opening it)."""
+    try:
+        return nornir_imageregistration.settings.LoadMosaicOffsets(offsets_path)
+    except FileNotFoundError:
         return None
 
 
