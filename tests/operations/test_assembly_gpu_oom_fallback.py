@@ -10,7 +10,6 @@ import unittest
 from unittest import mock
 
 import nornir_imageregistration
-
 from nornir_buildmanager.operations import tile
 
 
@@ -87,6 +86,38 @@ class TestNumpyFallback(unittest.TestCase):
         tiles = self._run(_FakeTileset(), second)
         self.assertEqual(len(tiles), 4)
         self.assertEqual(second.backend_seen, [])
+
+
+class TestRunWithNumpyFallback(TestNumpyFallback):
+    """Whole-image steps (Assemble, CreateBlobFilter) rerun on NumPy when the GPU is full (RC3, 2026-12-11)."""
+
+    def _work(self, fail_with: Exception | None):
+        seen: list[object] = []
+
+        def work() -> str:
+            seen.append(nornir_imageregistration.GetActiveComputationLib())
+            if fail_with is not None and len(seen) == 1:
+                raise fail_with
+            return 'image'
+        return work, seen
+
+    def test_out_of_memory_reruns_on_numpy(self) -> None:
+        work, seen = self._work(RuntimeError('cudaErrorMemoryAllocation: out of memory'))
+        self.assertEqual('image', tile._run_with_numpy_fallback(work, 'Assemble 821', logging.getLogger(__name__)))
+        self.assertEqual(seen, [nornir_imageregistration.ComputationLib.cupy, nornir_imageregistration.ComputationLib.numpy])
+        nornir_imageregistration.ReleaseCupyMemoryPools.assert_called_once()
+        self.assertEqual(self.state['lib'], nornir_imageregistration.ComputationLib.cupy, "the backend is restored")
+
+    def test_other_errors_propagate_once(self) -> None:
+        work, seen = self._work(ValueError('bad mosaic'))
+        with self.assertRaises(ValueError):
+            tile._run_with_numpy_fallback(work, 'Assemble 821', logging.getLogger(__name__))
+        self.assertEqual(len(seen), 1)
+
+    def test_success_runs_once_on_the_gpu(self) -> None:
+        work, seen = self._work(None)
+        tile._run_with_numpy_fallback(work, 'Assemble 821', logging.getLogger(__name__))
+        self.assertEqual(seen, [nornir_imageregistration.ComputationLib.cupy])
 
 
 if __name__ == '__main__':

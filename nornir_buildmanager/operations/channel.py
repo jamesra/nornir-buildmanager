@@ -151,13 +151,15 @@ def CreateBlobFilter(Parameters: dict[str, Any], Logger: logging.Logger,
         os.makedirs(os.path.dirname(BlobImageNode.FullPath), exist_ok=True)
 
         try:
-            diagnostics = _run_python_blob(
-                InputImageNode.FullPath,
-                BlobImageNode.FullPath,
-                Radius=int(Radius),
-                Median=int(Median),
-                Max=float(Max),
-                InputMaskPath=InputMaskPath)
+            diagnostics = nornir_buildmanager.operations.tile._run_with_numpy_fallback(
+                lambda: _run_python_blob(
+                    InputImageNode.FullPath,
+                    BlobImageNode.FullPath,
+                    Radius=int(Radius),
+                    Median=int(Median),
+                    Max=float(Max),
+                    InputMaskPath=InputMaskPath),
+                "Blob filter " + BlobImageNode.FullPath, Logger)
 
             if diagnostics is not None and Logger is not None:
                 Logger.info("Created blob image with python backend=%s numpy_fallback=%s",

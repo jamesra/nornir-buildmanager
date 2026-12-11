@@ -33,7 +33,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 from collections.abc import Set as AbstractSet
 from collections.abc import Callable, Iterator
-from typing import Any, Iterable, NoReturn, Sequence, cast
+from typing import Any, Iterable, NoReturn, Sequence, TypeVar, cast
 
 from nornir_imageregistration.pillow_helpers import load_image_array
 
@@ -158,6 +158,9 @@ def _cap_cupy_pool_for_assembly(Logger: logging.Logger) -> None:
                 limit / 2 ** 30)
 
 
+T = TypeVar('T')
+
+
 @contextlib.contextmanager
 def _numpy_backend() -> Iterator[None]:
     """Run the block on the NumPy backend, then restore the backend that was active."""
@@ -167,6 +170,26 @@ def _numpy_backend() -> Iterator[None]:
         yield
     finally:
         nornir_imageregistration.SetActiveComputationLib(previous)
+
+
+def _run_with_numpy_fallback(work: Callable[[], T], what: str, Logger: logging.Logger) -> T:
+    """Run *work*; if the GPU is out of memory, return this process's GPU cache and run it again on NumPy.
+
+    For whole-image steps with no strip retry of their own (Assemble, CreateBlobFilter). Another pipeline on the
+    same GPU can hold its memory for hours (RC3 srv-2f, 2026-12-11: 36 sections failed in Assemble and blob
+    while RC2 TileGains, a Translate and RC1 pyramids shared the card). *work* must build its own inputs, so the
+    retry loads them on NumPy.
+    """
+    try:
+        return work()
+    except Exception as e:
+        if not (nornir_imageregistration.UsingCupy()
+                and nornir_imageregistration.mosaic_tileset._is_gpu_out_of_memory(e)):
+            raise
+        Logger.warning("%s: GPU out of memory (%s); running it on NumPy", what, e)
+    nornir_imageregistration.ReleaseCupyMemoryPools()
+    with _numpy_backend():
+        return work()
 
 
 def _optimized_tiles_with_numpy_fallback(
@@ -1831,18 +1854,21 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
 
         Logger.info("Assembling " + transform_node.FullPath)
         mosaic = nornir_imageregistration.Mosaic.LoadFromMosaicFile(transform_node.FullPath)
-        # Crushed tiles share one code unit per section: load them on that fixed scale, not each
-        # tile's own maximum, so the assembled image keeps the codes (RC1_Crush, 2026-11).
-        # A flagged section's tiles are also divided by its shade field (tile_shading; none for unflagged ones).
-        mosaicTileset = nornir_imageregistration.mosaic_tileset.CreateFromMosaic(
-            mosaic, ImageDir, image_to_source_space_scale=thisLevel,
-            tile_value_scale=tile_params.max_code if tile_params is not None else None,
-            tile_shading=tile_shading.applied_coefficients(filter_node.attrib) if tile_params is not None else None)
-        if RequestedBoundingBox is None:
-            _warn_if_mosaic_origin_is_negative(mosaicTileset, transform_node.FullPath, Logger)
 
-        (mosaicImage, maskImage) = mosaicTileset.AssembleImage(FixedRegion=RequestedBoundingBox,
-                                                               target_space_scale=1.0 / thisLevel)
+        def assemble() -> tuple[NDArray | None, NDArray | None]:
+            """Load the tileset on the active backend and assemble it (rerun on NumPy if the GPU is full)."""
+            # Crushed tiles share one code unit per section: load them on that fixed scale, not each
+            # tile's own maximum, so the assembled image keeps the codes (RC1_Crush, 2026-11).
+            # A flagged section's tiles are also divided by its shade field (tile_shading; none for unflagged ones).
+            mosaicTileset = nornir_imageregistration.mosaic_tileset.CreateFromMosaic(
+                mosaic, ImageDir, image_to_source_space_scale=thisLevel,
+                tile_value_scale=tile_params.max_code if tile_params is not None else None,
+                tile_shading=tile_shading.applied_coefficients(filter_node.attrib) if tile_params is not None else None)
+            if RequestedBoundingBox is None:
+                _warn_if_mosaic_origin_is_negative(mosaicTileset, transform_node.FullPath, Logger)
+            return mosaicTileset.AssembleImage(FixedRegion=RequestedBoundingBox, target_space_scale=1.0 / thisLevel)
+
+        (mosaicImage, maskImage) = _run_with_numpy_fallback(assemble, "Assembling " + transform_node.FullPath, Logger)
 
         if mosaicImage is None or maskImage is None:
             Logger.error("No output produced assembling " + transform_node.FullPath)
