@@ -120,6 +120,9 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
     # The final relaxed graph translate used: one tab-separated row per edge (TranslateReport.save_graph).
     TranslateGraphPath = nornir_buildmanager.volumemanager.mosaicbasenode.MosaicBaseNode.GetFilename(
         OutputTransformName, "_Graph", Ext=".tsv")
+    # An overlay of the worst pair whose overlap shows tissue warping between captures, when there is one.
+    TranslateWarpPath = nornir_buildmanager.volumemanager.mosaicbasenode.MosaicBaseNode.GetFilename(
+        OutputTransformName, "_Warp", Ext=".png")
 
     # Now that the settings file exists, check if we have offsets to load
     if not os.path.exists(manual_offsets_data_node.FullPath) and \
@@ -211,7 +214,8 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
 
             _SaveTranslateReport(translate_report, translate_report_full_path, TranslateReportPath,
                                  TransformParentNode, OutputTransformNode, Logger,
-                                 graph_path=TranslateGraphPath)
+                                 graph_path=TranslateGraphPath, warp_path=TranslateWarpPath,
+                                 tileset=firstpass_translated_mosaicObj_tileset)
 
             print("%s -> %s" % (OutputTransformNode.FullPath,
                                 nornir_imageregistration.MosaicFile.LoadChecksum(OutputTransformNode.FullPath)))
@@ -267,11 +271,30 @@ def _RestoreManualOffsets(offsets_path: str, report_path: str, output_transform_
 
 
 def _SaveTranslateReport(report, report_full_path: str, report_path: str, transform_parent_node,
-                         output_transform_node, Logger, *, graph_path: str) -> None:
+                         output_transform_node, Logger, *, graph_path: str, warp_path: str | None = None,
+                         tileset=None) -> None:
     """Write the translate report and its graph beside the mosaic and surface a join that needs review.
 
     :param graph_path: File name of the graph (report.save_graph), in the report's folder.
+    :param warp_path: File name of the warp overlay (report.save_warp_image), in the report's folder. Written
+        when the report has warped pairs and *tileset* (the translated tiles) is given; a stale one is
+        deleted, with its node, when there are none.
     """
+    if warp_path is not None:
+        warp_full_path = os.path.join(os.path.dirname(report_full_path), warp_path)
+        if report.warped_pairs and tileset is not None:
+            report.save_warp_image(warp_full_path, tileset)
+            warp_node = nornir_buildmanager.volumemanager.datanode.DataNode.Create(Name="Translate Warp",
+                                                                                   Path=warp_path)
+            transform_parent_node.UpdateOrAddChildByAttrib(warp_node, 'Name')
+        else:
+            report.warp_image = None
+            if os.path.exists(warp_full_path):
+                os.remove(warp_full_path)
+            stale = transform_parent_node.GetChildByAttrib('Data', 'Name', 'Translate Warp')
+            if stale is not None:
+                transform_parent_node.remove(stale)
+
     report.save(report_full_path)
     report_node = nornir_buildmanager.volumemanager.datanode.DataNode.Create(Name="Translate Report",
                                                                              Path=report_path)
@@ -293,6 +316,13 @@ def _SaveTranslateReport(report, report_full_path: str, report_path: str, transf
                 Logger.warning(message)
     elif 'NeedsReview' in output_transform_node.attrib:
         del output_transform_node.attrib['NeedsReview']
+
+    for warning in report.capture_warnings:
+        # About the capture, not the layout (tissue warping between captures): logged, no NeedsReview.
+        message = f"{output_transform_node.FullPath}: {warning}"
+        prettyoutput.Log(message)
+        if Logger is not None:
+            Logger.warning(message)
 
 
 #
