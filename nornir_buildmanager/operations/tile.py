@@ -49,7 +49,7 @@ from nornir_imageregistration.transforms import *
 from nornir_imageregistration.transforms.base import IDiscreteTransform, ITransformScaling
 import nornir_buildmanager
 from nornir_buildmanager.volumemanager import *
-from nornir_buildmanager.exceptions import NornirUserException
+from nornir_buildmanager.exceptions import NornirUserException, UnreadableLinkedMetadataError
 import nornir_buildmanager.templates
 from nornir_buildmanager.volumemanager import fs_checks
 from nornir_buildmanager.operations import histogram_cleanup
@@ -2665,7 +2665,17 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
         return added, tile_set_node
 
     tile_set_node = nornir_buildmanager.volumemanager.TilesetNode.Create()
-    [added, tile_set_node] = filter_node.UpdateOrAddChildByAttrib(tile_set_node, 'Path')
+    try:
+        [added, tile_set_node] = filter_node.UpdateOrAddChildByAttrib(tile_set_node, 'Path')
+    except UnreadableLinkedMetadataError:
+        # A run stopped after cleaning the tileset, before its new VolumeData.xml was written, leaves the link with
+        # no XML (Dominic 2616564, killed for an image install, 2026-12-12). This stage rebuilds the tileset from
+        # the transform, so drop the link and build it as new. A damaged XML still raises.
+        path = filter_node.ReleaseMissingLink("Tileset_Link")
+        if path is None:
+            raise
+        Logger.warning("Tileset %s has no VolumeData.xml; building it again", os.path.join(filter_node.FullPath, path))
+        [added, tile_set_node] = GetOrCreateTilesetNode(None)
 
     # Check if the tileset is older than the transform we are building from
     if not added and not ignore_stale:
