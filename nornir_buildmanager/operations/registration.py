@@ -11,6 +11,7 @@ import subprocess
 import nornir_buildmanager
 from nornir_buildmanager.validation import transforms
 from nornir_buildmanager.operations.transform_refine_orchestrator import TransformRefineOrchestrator
+from nornir_buildmanager.operations.tile import _run_with_numpy_fallback
 import nornir_buildmanager.volumemanager.datanode
 import nornir_buildmanager.volumemanager.mosaicbasenode
 import nornir_buildmanager.volumemanager.transformnode
@@ -576,16 +577,21 @@ def GridTransform(Parameters, TransformNode, FilterNode, RegistrationDownsample,
             displacement_threshold = 1.0 if Threshold is None else float(Threshold)
             image_scale = 1.0 / float(PixelSpacing)
 
-            refined_mosaic, diagnostics = nornir_imageregistration.RefineGridMosaic(
-                InputTransformNode.FullPath,
-                LevelNode.FullPath,
-                iterations=int(Iterations),
-                cell_size=cell_size,
-                mesh_shape=mesh_shape,
-                displacement_threshold=displacement_threshold,
-                imageScale=image_scale,
-                return_diagnostics=True,
-            )
+            # Another pipeline can fill the shared GPU for hours (Dominic 2616567 on build2, 2026-12-12: RC lanes held
+            # 23.6 of 24 GB and refine's prewarp upload failed). RefineGridMosaic loads its own inputs from the
+            # paths, so on GPU out of memory it is run again on NumPy, as Assemble and CreateBlobFilter are.
+            refined_mosaic, diagnostics = _run_with_numpy_fallback(
+                lambda: nornir_imageregistration.RefineGridMosaic(
+                    InputTransformNode.FullPath,
+                    LevelNode.FullPath,
+                    iterations=int(Iterations),
+                    cell_size=cell_size,
+                    mesh_shape=mesh_shape,
+                    displacement_threshold=displacement_threshold,
+                    imageScale=image_scale,
+                    return_diagnostics=True,
+                ),
+                f"RefineGridMosaic {InputTransformNode.FullPath}", Logger)
 
             refined_mosaic.SaveToMosaicFile(OutputTransformNode.FullPath)
 
