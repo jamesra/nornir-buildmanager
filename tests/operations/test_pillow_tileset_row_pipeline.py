@@ -58,7 +58,8 @@ class TestPillowTilesetRowPipeline(unittest.TestCase):
                              return_value=None), \
                 patch.object(tile_ops.tileset_functions,
                              'find_missing_lineage_parent_tiles',
-                             return_value=[]):
+                             return_value=[]),                 patch.object(tile_ops.tileset_functions, 'list_directory_names',
+                             return_value=['X000_Y000.png']):
             tile_ops.BuildTilesetLevelWithPillow(
                 SourcePath='src',
                 DestPath='dest',

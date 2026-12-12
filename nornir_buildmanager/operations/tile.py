@@ -2117,7 +2117,9 @@ def AssembleTileset(Parameters, filter_node, pyramid_node, transform_node, TileS
     tile_set_node.TileXDim = str(TileWidth)
     tile_set_node.TileYDim = str(TileHeight)
     tile_set_node.FilePostfix = '.png'
-    tile_set_node.FilePrefix = filter_node.Name + '_'
+    if not tile_set_node.FilePrefix or tile_set_node.GetChildByAttrib('Level', 'Downsample', 1) is None:
+        # A new tileset takes the filter's name; an existing one keeps the names its tiles were written with.
+        tile_set_node.FilePrefix = filter_node.Name + '_'
     tile_set_node.CoordFormat = nornir_buildmanager.templates.Current.GridTileCoordFormat
 
     os.makedirs(tile_set_node.FullPath, exist_ok=True)
@@ -2711,15 +2713,25 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
                     tile_set_node.Clean("Tileset empty")
                     [added, tile_set_node] = GetOrCreateTilesetNode(tile_set_node)
                 else:
-                    # One scan found no level-1 tile but a rescan found files: a share's listing came back empty or
-                    # ENOENT for a moment. Keep the tileset; the level-1 build below checks its tiles one by one.
-                    Logger.warning(f"Tileset level 1 {LevelOne.FullPath}: the first scan found no tile, a rescan "
-                                   "found files; keeping the tileset")
+                    on_disk_prefix = tile_set_node.TilePrefixOnDisk(LevelOne)
+                    if on_disk_prefix is not None and on_disk_prefix != tile_set_node.FilePrefix:
+                        # Tiles named for an earlier filter name (RC1_Crush Raw8 -> Quantized): FilePrefix follows the
+                        # files, or every level built from them finds no input and writes nothing.
+                        Logger.warning(f"Tileset {tile_set_node.FullPath}: tiles are named '{on_disk_prefix}', not "
+                                       f"'{tile_set_node.FilePrefix}'; using the names on disk")
+                        tile_set_node.FilePrefix = on_disk_prefix
+                    else:
+                        # One scan found no level-1 tile but a rescan found files: a share's listing came back empty
+                        # or ENOENT for a moment. Keep the tileset; the level-1 build below checks its tiles one by one.
+                        Logger.warning(f"Tileset level 1 {LevelOne.FullPath}: the first scan found no tile, a rescan "
+                                       "found files; keeping the tileset")
 
     tile_set_node.TileXDim = str(TileWidth)
     tile_set_node.TileYDim = str(TileHeight)
     tile_set_node.FilePostfix = '.png'
-    tile_set_node.FilePrefix = filter_node.Name + '_'
+    if not tile_set_node.FilePrefix or tile_set_node.GetChildByAttrib('Level', 'Downsample', downsample_level) is None:
+        # A new tileset takes the filter's name; an existing one keeps the names its tiles were written with.
+        tile_set_node.FilePrefix = filter_node.Name + '_'
     tile_set_node.CoordFormat = nornir_buildmanager.templates.Current.GridTileCoordFormat
     tile_set_node.SetTransform(InputTransformNode)
 
@@ -4089,6 +4101,12 @@ def BuildTilesetLevelWithPillow(SourcePath: str, DestPath: str, DestGridDimensio
 
     mover = _TileMover(_tile_copy_worker_count(dest_path_abs), dest_path_abs)
     source_tile_names = frozenset(tileset_functions.list_directory_names(SourcePath))
+    if not memory_inputs and not any(name.startswith(FilePrefix) and name.endswith(FilePostfix)
+                                     for name in source_tile_names):
+        # Every output would be skipped as empty space and the level recorded as rebuilt (RC1_Crush, 2026-12-12:
+        # FilePrefix Quantized_ over tiles named Raw8_, 254 sections "rebuilt" with no tile written).
+        raise ValueError(f"Tileset level {DestPath} not built: {SourcePath} has no tiles named "
+                         f"{FilePrefix}X###_Y###{FilePostfix}")
 
     def process_tile(coords: tuple[int, int], executor: ThreadPoolExecutor):
         """Process a single tile with the given parameters"""

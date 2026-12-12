@@ -171,6 +171,24 @@ class TilesetNode(XContainerElementWrapper, PyramidLevelHandler, InputTransformH
 
         return None
 
+    def TilePrefixOnDisk(self, level_node: LevelNode) -> str | None:
+        """The file prefix of the first grid tile (``<prefix>X###_Y###<FilePostfix>``) found in *level_node*'s folder,
+        whatever FilePrefix says; None when the folder holds no grid tile.
+
+        A filter renamed after its tileset was built (RC1_Crush Raw8 -> Quantized) keeps tiles named for the old
+        filter, so this is how a build finds them when FilePrefix no longer matches.
+        """
+        pattern = re.compile(rf"^(.*)X\d+_Y\d+{re.escape(self.FilePostfix or '.png')}$")
+        try:
+            with os.scandir(level_node.FullPath) as entries:
+                for entry in entries:
+                    match = pattern.match(entry.name)
+                    if match is not None and entry.is_file():
+                        return match.group(1)
+        except FileNotFoundError:
+            return None
+        return None
+
     def IsLevelValid(self, level_node: LevelNode, GridDimX: int, GridDimY: int):
         """
         :param level_node:
