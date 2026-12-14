@@ -365,8 +365,10 @@ def BackfillGainFirstShading(TransformNode, FilterNode, Logger: logging.Logger):
     A filter with a record is re-judged from it without a read (:func:`RejudgeShading`), except a record from before
     2026-12-10 without its mean code: the tiles are read once for the mean code, and the recorded coefficients and
     checksum are kept (an import measured them from the raw tiles; a level-4 re-measure differs in the last digits
-    and would rebuild every flagged section). A filter with too few tiles to measure (``tile_shading.MIN_TILES``) is
-    left alone without a read.
+    and would rebuild every flagged section). A record from an older method (its checksum is not today's, see
+    :func:`_field_checksum_current`) is re-measured the same way and replaced by the new field (:func:`RecordShading`;
+    RC2-v2 0011 kept its version-1 field through 1.7.64). A filter with too few tiles to measure
+    (``tile_shading.MIN_TILES``) is left alone without a read.
     """
     recorded = 'TileShading' in FilterNode.attrib
     if recorded and _has_mean_code(FilterNode):
@@ -396,8 +398,10 @@ def BackfillGainFirstShading(TransformNode, FilterNode, Logger: logging.Logger):
     Logger.info(f"TileShading {FilterNode.FullPath}: measured from {len(found)} tiles at downsample "
                 f"{int(level.Downsample)} in {time.perf_counter() - start:.1f} s (gain-first, "
                 f"{'record without a mean code' if recorded else 'imported without a field'})")
-    if recorded:
+    if recorded and _field_checksum_current(FilterNode.attrib):
         return FilterNode if _RecordMeanCode(FilterNode, field, Logger) else None
+    # No record, or one from an older method (FIELD_VERSION 1 let tissue/resin edge tiles shape it): record the new
+    # field (RecordShading keeps the old coefficients when they agree within SHADING_KEEP_TOLERANCE).
     return FilterNode if RecordShading(FilterNode, field, len(found),
                                        f"Backfill:{TransformNode.Name}:{int(level.Downsample)}", Logger) else None
 

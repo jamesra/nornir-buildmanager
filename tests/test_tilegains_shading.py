@@ -483,6 +483,31 @@ def test_gain_first_record_without_a_mean_code_keeps_its_field():
             assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
 
 
+def test_gain_first_record_from_an_older_method_is_replaced_by_the_new_field():
+    """RC2-v2 0011 (1.7.64): a gain-first record with a version-1 checksum and a wrong field gets today's field."""
+    with tempfile.TemporaryDirectory() as root:
+        transform, filter_node = _gain_first_volume(root)
+        tilegains.TileGains(transform, filter_node, Downsample=1)
+        _record(filter_node)
+        now = _shading(filter_node)
+        stale = dict(now, TileShadingSource='Import:abc', TileShadingChecksum='version 1')
+        coefficients = list(tile_shading.parse_coefficients(stale['TileShading']))
+        coefficients[1] += 0.06  # the edge-tile ramp version 1 recorded
+        stale['TileShading'] = tile_shading.format_coefficients(coefficients)
+        stale.pop('TileShadingMeanCode')
+        filter_node.attrib.update(stale)
+        assert tilegains.TileGains(transform, filter_node, Downsample=1) is filter_node
+        _record(filter_node)
+        attrib = filter_node.attrib
+        assert tile_shading.max_difference(tile_shading.parse_coefficients(attrib['TileShading']),
+                                           tile_shading.parse_coefficients(now['TileShading'])) < 0.01
+        assert attrib['TileShadingChecksum'] == tile_shading.coefficients_checksum(
+            attrib['TileShading'], int(attrib['TileShadingTiles']))
+        assert 'TileShadingMeanCode' in attrib
+        with mock.patch.object(tilegains, '_counts_reader', side_effect=AssertionError('read a tile')):
+            assert tilegains.TileGains(transform, filter_node, Downsample=1) is None
+
+
 # A requested pyramid level that is missing is generated from a finer one (James: "When a requested pyramid level is
 # missing in nornir the standard practice is to generate it if a higher resolution level exists").
 
