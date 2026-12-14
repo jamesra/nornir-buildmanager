@@ -1853,10 +1853,13 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
         tempMaskOutputFullPath = os.path.join(os.path.dirname(MaskImageNode.FullPath), 'TempMask' + image_ext)
 
         Logger.info("Assembling " + transform_node.FullPath)
-        mosaic = nornir_imageregistration.Mosaic.LoadFromMosaicFile(transform_node.FullPath)
 
         def assemble() -> tuple[NDArray | None, NDArray | None]:
-            """Load the tileset on the active backend and assemble it (rerun on NumPy if the GPU is full)."""
+            """Load the mosaic and tileset on the active backend and assemble it (rerun on NumPy if the GPU is full)."""
+            # The mosaic is loaded here, inside the fallback: on CuPy a Grid transform is parsed into a GPU component
+            # that allocates on the device, and that is where a full shared GPU failed first (RC3 srv-2f, 2026-12-12:
+            # 56 sections, "Out of memory allocating 2,048 bytes" in GridTransform_GPUComponent).
+            mosaic = nornir_imageregistration.Mosaic.LoadFromMosaicFile(transform_node.FullPath)
             # Crushed tiles share one code unit per section: load them on that fixed scale, not each
             # tile's own maximum, so the assembled image keeps the codes (RC1_Crush, 2026-11).
             # A flagged section's tiles are also divided by its shade field (tile_shading; none for unflagged ones).
@@ -2771,7 +2774,10 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
                     tile_shading=tile_shading.applied_coefficients(filter_node.attrib)
                     if crush_params is not None else None)
 
-            mosaicTileset = _load_mosaic_tileset()
+            # Parsing a Grid mosaic on CuPy allocates on the device; on a full shared GPU, load it on NumPy instead
+            # (the strip loop below then finishes on NumPy too if the GPU is still full).
+            mosaicTileset = _run_with_numpy_fallback(_load_mosaic_tileset, "Loading " + InputTransformNode.FullPath,
+                                                     Logger)
 
             scaled_fixed_bounding_box_shape = numpy.ceil(
                 mosaicTileset.TargetBoundingBox.shape / (1.0 / expected_scale)).astype(numpy.int64)
