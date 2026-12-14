@@ -435,14 +435,31 @@ def test_a_record_from_before_the_rule_is_re_measured_once_for_its_mean_code(vol
         assert tilegains.TileGains(transform, filter_node, Downsample=1, CrushedOnly=True, SkipIfCurrent=True) is None
 
 
-def test_a_flag_change_changes_the_applied_checksum(volume):
-    """Readers rebuild when the flag turns on or off: the applied checksum follows the flag."""
+def test_the_applied_checksum_ignores_the_flag(volume):
+    """James, 2026-12-14: every field is applied, so a re-judged flag rebuilds no reader."""
     transform, filter_node = volume
     tilegains.TileGains(transform, filter_node, Downsample=1)
     _record(filter_node)
     attrib = dict(filter_node.attrib)
     assert tile_shading.applied_checksum(attrib) == attrib['TileShadingChecksum']
-    assert tile_shading.applied_checksum(dict(attrib, TileShadingFlagged='False')) is None
+    assert tile_shading.applied_checksum(dict(attrib, TileShadingFlagged='False')) == attrib['TileShadingChecksum']
+
+
+def test_a_field_from_an_older_method_is_re_measured_once(volume):
+    """A record whose checksum is not today's (FIELD_VERSION 1 let edge tiles shape it) is refitted, then kept."""
+    transform, filter_node = volume
+    tilegains.TileGains(transform, filter_node, Downsample=1)
+    _record(filter_node)
+    now = _shading(filter_node)
+    filter_node.attrib['TileShadingChecksum'] = 'an older method'
+    with mock.patch.object(tilegains, '_counts_reader', wraps=tilegains._counts_reader) as reader:
+        assert tilegains.TileGains(transform, filter_node, Downsample=1, CrushedOnly=True,
+                                   SkipIfCurrent=True) is filter_node
+        assert reader.called
+    _record(filter_node)
+    assert _shading(filter_node) == now
+    with mock.patch.object(tilegains, '_counts_reader', side_effect=AssertionError('read a tile')):
+        assert tilegains.TileGains(transform, filter_node, Downsample=1, CrushedOnly=True, SkipIfCurrent=True) is None
 
 
 def test_gain_first_record_without_a_mean_code_keeps_its_field():

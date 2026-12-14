@@ -200,6 +200,9 @@ def RecordShading(filter_node, field: tile_shading.ShadeField | None, tiles: int
                 updates['TileShadingMeanCode'] = mean_code
             if _range_measured_elsewhere(filter_node, field, quantum):
                 updates['TileShadingRangeQ'] = range_q
+            if not _field_checksum_current(filter_node.attrib):
+                # Today's method found the same field: mark it current, so it is not re-measured on every run.
+                updates['TileShadingChecksum'] = tile_shading.coefficients_checksum(recorded, field.tiles)
             return _set_judged(filter_node, recorded, filter_node.attrib.get('TileShadingMeanCode', mean_code),
                                updates, logger)
     text = field.coefficients_text()
@@ -259,8 +262,24 @@ def _set_judged(filter_node, text: str, mean_code: str, values: dict[str, str], 
 
 
 def _has_mean_code(filter_node) -> bool:
-    """True when the filter has no recorded field, or one with its mean code (judged under today's rule)."""
-    return 'TileShading' not in filter_node.attrib or 'TileShadingMeanCode' in filter_node.attrib
+    """
+    True when the filter has no recorded field, or one with its mean code (judged under today's rule) fitted by
+    today's method (its ``TileShadingChecksum`` carries ``tile_shading.FIELD_VERSION``). A field from an older method
+    is re-measured: since 2026-12-14 every field is applied, and version 1 let tissue/resin edge tiles shape it.
+    """
+    attrib = filter_node.attrib
+    if 'TileShading' not in attrib:
+        return True
+    return 'TileShadingMeanCode' in attrib and _field_checksum_current(attrib)
+
+
+def _field_checksum_current(attrib) -> bool:
+    """True when the recorded ``TileShadingChecksum`` is today's checksum of the recorded field (same method version)."""
+    try:
+        return attrib.get('TileShadingChecksum') == tile_shading.coefficients_checksum(
+            attrib['TileShading'], int(attrib.get('TileShadingTiles', '')))
+    except (KeyError, ValueError):
+        return False
 
 
 def _range_measured_elsewhere(filter_node, field: tile_shading.ShadeField, quantum: float) -> bool:

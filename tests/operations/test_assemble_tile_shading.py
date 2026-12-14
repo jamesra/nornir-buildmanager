@@ -169,11 +169,18 @@ def test_flagged_section_assembles_flat(base_dir: str) -> None:
     assert _attribute(volume_dir, _TILESET, 'TileShadingChecksum') == _flagged(True)['TileShadingChecksum']
 
 
-@pytest.mark.parametrize('shading', [{}, _flagged(False)], ids=['no-field', 'unflagged'])
-def test_unflagged_section_is_bit_identical(base_dir: str, shading: dict[str, str]) -> None:
-    """Gain applied, field not: the output bytes equal those of a filter that never had a field."""
+def test_unflagged_section_is_corrected_too(base_dir: str) -> None:
+    """James, 2026-12-14: every section's field is applied; the flag is a recorded judgement only."""
+    volume_dir = _make_volume(base_dir, _flagged(False))
+    counts = _counts(_assemble(volume_dir))[1:-1, 1:-1]
+    assert float(np.abs(counts / _BASE - 1.0).max()) < 0.002
+    assert _attribute(volume_dir, _IMAGE, 'TileShadingChecksum') == _flagged(False)['TileShadingChecksum']
+
+
+def test_section_without_a_field_is_bit_identical(base_dir: str) -> None:
+    """Gain applied, no field recorded: the output bytes equal those of a filter that never had a field."""
     reference_dir = _make_volume(os.path.join(base_dir, 'reference'), {})
-    volume_dir = _make_volume(os.path.join(base_dir, 'test'), shading)
+    volume_dir = _make_volume(os.path.join(base_dir, 'test'), {})
     with open(_assemble(reference_dir), 'rb') as f:
         reference = f.read()
     with open(_assemble(volume_dir), 'rb') as f:
@@ -192,8 +199,8 @@ def test_unflagged_section_is_bit_identical(base_dir: str, shading: dict[str, st
     assert _attribute(volume_dir, _TILESET, 'TileShadingChecksum') is None
 
 
-def test_flagging_a_section_rebuilds_its_outputs_once(base_dir: str) -> None:
-    volume_dir = _make_volume(base_dir, _flagged(False))
+def test_recording_a_field_rebuilds_its_outputs_once(base_dir: str) -> None:
+    volume_dir = _make_volume(base_dir, {})
     image = _assemble(volume_dir)
     tiles_dir = _assemble_tiles(volume_dir)
     image_time = os.path.getmtime(image)
@@ -205,7 +212,7 @@ def test_flagging_a_section_rebuilds_its_outputs_once(base_dir: str) -> None:
     assert _assemble_tiles(volume_dir) == tiles_dir
     assert os.path.getmtime(first_tile) == tile_time
 
-    # The field is turned on (flagged): both are rebuilt with it, then kept.
+    # A field is recorded: both are rebuilt with it, then kept.
     _set_filter_attributes(volume_dir, _flagged(True))
     counts = _counts(_assemble(volume_dir))[1:-1, 1:-1]
     assert float(np.abs(counts / _BASE - 1.0).max()) < 0.002
