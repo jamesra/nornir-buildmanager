@@ -1830,8 +1830,7 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
         os.remove(image_node.FullPath)
     elif crush_params is not None and os.path.exists(image_node.FullPath) and \
             image_node.attrib.get('TileShadingChecksum') != tile_shading.applied_checksum(filter_node.attrib):
-        # And divided by a flagged section's shade field (tile_shading): unflagged sections record none, so they
-        # are not rebuilt.
+        # And divided by the section's shade field (tile_shading; every recorded field since 2026-12-14).
         Logger.warning("Replacing %s: assembled with another shade field", image_node.FullPath)
         os.remove(image_node.FullPath)
 
