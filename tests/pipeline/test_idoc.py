@@ -626,7 +626,14 @@ class TestIDocBuild(IDocTest, StosRebuildHelper):
             # Copy output here to run IDocAlignTest
 
             self.RunCreateBlobFilter(Channels="TEM", Filter="Leveled", Levels="8,16,%d" % (BruteLevel))
-            self.RunAlignSections(Channels="TEM", Filters="Blob", Levels=BruteLevel, Center=693)
+            # These 4-tile sections' brute weights sit near the 3.0 ambiguity cutoff (2.0-3.1 between builds), so
+            # AlignSections may stop the run after writing the poses (James, q001269). Five of the six poses are
+            # usable (q001973-q001978), so the test goes on from the written .stos files, as test_pmg does
+            # (James, q001979: "Answer A, test only"). 696-695 is wrong either way and is investigated separately.
+            try:
+                self.RunAlignSections(Channels="TEM", Filters="Blob", Levels=BruteLevel, Center=693)
+            except nornir_buildmanager.exceptions.AllBrutePosesAmbiguousError:
+                pass
 
             self.RunAssembleStosOverlays(Group="StosBrute", Downsample=BruteLevel, StosMap='PotentialRegistrationChain')
             self.RunSelectBestRegistrationChain(Group="StosBrute", Downsample=BruteLevel,

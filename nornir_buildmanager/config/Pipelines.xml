@@ -1027,6 +1027,54 @@
         </Iterate>
     </Pipeline>
 
+    <Pipeline Name="WarpCheck"
+              Help="Spot-checks a translate mosaic for tissue warping between captures."
+              Description="Measures the overlaps where the stage returned to tiles already exposed to the beam (the seam between the two halves of SerialEM's centre-outward capture, found from tile numbers far apart) and a sample of the other overlaps, each in thirds along its long axis. A warped overlap lines up in its centre while its ends are offset in opposite directions. Writes &lt;Transform&gt;_WarpCheck.json (capture_warnings for the capture watcher) and &lt;Transform&gt;_WarpCheck.png (the worst warped pair) beside the mosaic. Does not change the mosaic."
+              Epilog="Example: nornir-build WarpCheck /data/volume -InputFilter Raw8 -Transform Translated_Prune -SampleFraction 0.05">
+        <Arguments>
+            <Argument flag="-Sections" dest="Sections" type="IntegerList"
+                      help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
+                      required="False"/>
+            <Argument flag="-Channels" default="*" dest="ChannelsRegEx" type="str"
+                      help="Regular expression describing channels to include, * processes all channels"
+                      required="False"/>
+            <Argument flag="-InputFilter" dest="InputFilter" help="Filter whose tiles are checked" required="True"/>
+            <Argument flag="-Transform" dest="InputTransformName" default="Translated_Prune"
+                      help="Name of the translate mosaic to check" required="False"/>
+            <Argument flag="-Downsample" dest="Downsample" default="4" type="int"
+                      help="Tile level to measure (translate's -RegistrationDownsample)" required="False"/>
+            <Argument flag="-SeamGapFraction" dest="seam_index_gap_fraction" default="0.25" type="float"
+                      help="An overlap is on the return seam when its two tile numbers differ by at least this fraction of the section's tile count (tile numbers follow capture order)."
+                      required="False"/>
+            <Argument flag="-SampleFraction" dest="sample_fraction" default="0.05" type="float"
+                      help="Fraction of the other overlaps measured as well, chosen at random (fixed seed)."
+                      required="False"/>
+            <Argument flag="-MinSamplePairs" dest="min_sample_pairs" default="32" type="int"
+                      help="Sample at least this many other overlaps, so the section's typical lens-distortion pattern can be removed."
+                      required="False"/>
+            <Argument flag="-ExpandOverlapScalar" dest="excess_scalar" default="1.0" type="float"
+                      help="How much additional area to pad the overlapping regions with, as translate's option."
+                      required="False"/>
+            <Argument flag="-MinOverlap" dest="min_overlap" default="0.05" type="float"
+                      help="Minimum overlap, as a fraction of tile area, for a pair to be considered."
+                      required="False"/>
+        </Arguments>
+
+        <Iterate VariableName="section_node" XPath="Block/Section">
+            <RequireSetMembership Attribute="Number" List="#Sections"/>
+            <Iterate VariableName="ChannelNode" XPath="Channel">
+                <RequireMatch Attribute="Name" RegEx="#ChannelsRegEx"/>
+                <Select VariableName="TransformNode" XPath="Transform[@Name='#InputTransformName']"/>
+                <Select VariableName="FilterNode" XPath="Filter[@Name='#InputFilter']"/>
+                <PythonCall Function="registration.CheckTranslateWarping"
+                            TransformNode="#TransformNode" FilterNode="#FilterNode" Downsample="#Downsample"
+                            seam_index_gap_fraction="#seam_index_gap_fraction"
+                            sample_fraction="#sample_fraction" min_sample_pairs="#min_sample_pairs"
+                            excess_scalar="#excess_scalar" min_overlap="#min_overlap"/>
+            </Iterate>
+        </Iterate>
+    </Pipeline>
+
     <Pipeline Name="MosaicNoTranslate"
               Help="Aligns tiles of a filter into a single mosaic.  Writes the mosaic transform only; run Assemble to make the image.  Assumes stage coordinates are correct and refines distortions only without translating tiles.">
         <Arguments>

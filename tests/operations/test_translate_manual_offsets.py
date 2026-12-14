@@ -15,11 +15,9 @@ import unittest
 from unittest import mock
 
 import nornir_imageregistration
-import numpy as np
 from nornir_buildmanager.operations import registration
 from nornir_imageregistration.settings import LoadMosaicOffsets, TileOffset
-from nornir_imageregistration.translate_report import TranslateReport, WarpedPair
-from PIL import Image
+from nornir_imageregistration.translate_report import TranslateReport
 
 
 class _FakeTransformNode:
@@ -148,46 +146,23 @@ class TestSaveTranslateReport(_TempDir):
         self.assertNotIn('NeedsReview', node.attrib)
 
 
-class TestSaveTranslateReportWarpImage(_TempDir):
-    """A report with warped pairs writes the overlay beside it; a later report without removes it."""
+class TestSaveTranslateReportRemovesTheOldWarpOverlay(_TempDir):
+    """Translate wrote a warp overlay until the warp test became the WarpCheck pipeline; a rebuild removes it."""
 
-    def test_the_overlay_is_written_registered_and_removed(self):
-        rng = np.random.default_rng(2)
-        tiles = {}
-        for tile_id in (13, 258):
-            path = os.path.join(self.tmpdir, f'{tile_id:03d}.png')
-            Image.fromarray(rng.integers(0, 255, (256, 256), dtype=np.uint8)).save(path)
-            tiles[tile_id] = mock.Mock(ImagePath=path, image_to_source_space_scale=4.0)
-        warped = WarpedPair(A=13, B=258, long_axis='y', centre_dy=-85.0, centre_dx=870.0, first_dy=-150.0,
-                            first_dx=880.0, last_dy=-20.0, last_dx=860.0, whole_dy=-157.0, whole_dx=875.0,
-                            end_shift_px=131.5, warp_px=60.0, centre_peak_ratio=2.0, first_peak_ratio=1.8, last_peak_ratio=1.7,
-                            centre_ncc=0.3, first_ncc=0.2, last_ncc=0.2)
+    def test_the_stale_overlay_and_its_node_are_removed(self):
         warp_path = 'Translated_Prune_Warp.png'
         warp_full_path = os.path.join(self.tmpdir, warp_path)
-        report = TranslateReport()
-        report.set_warped_pairs([warped])
-        node = _FakeTransformNode()
+        with open(warp_full_path, 'wb') as f:
+            f.write(b'png')
         parent = _FakeParentNode()
-        with mock.patch.object(registration.prettyoutput, 'Log') as logged:
-            registration._SaveTranslateReport(report, self.report_path, os.path.basename(self.report_path), parent,
-                                              node, None, graph_path='Translated_Prune_Graph.tsv',
-                                              warp_path=warp_path, tileset=tiles)
-        self.assertTrue(os.path.exists(warp_full_path))
-        self.assertIn('Translate Warp', [c.attrib['Name'] for c in parent.children])
-        self.assertNotIn('NeedsReview', node.attrib)  # a capture warning, not a misplacement
-        self.assertIn('tissue warping', str(logged.call_args_list))
-        with open(self.report_path) as f:
-            data = json.load(f)
-        self.assertEqual(warp_path, data['warp_image'])
-        self.assertEqual([13, 258], [data['warped_pairs'][0]['A'], data['warped_pairs'][0]['B']])
-
+        parent.UpdateOrAddChildByAttrib(mock.Mock(tag='Data', attrib={'Name': 'Translate Warp'}), 'Name')
         registration._SaveTranslateReport(TranslateReport(), self.report_path, os.path.basename(self.report_path),
-                                          parent, node, None, graph_path='Translated_Prune_Graph.tsv',
-                                          warp_path=warp_path, tileset=tiles)
+                                          parent, _FakeTransformNode(), None, graph_path='Translated_Prune_Graph.tsv',
+                                          stale_warp_path=warp_path)
         self.assertFalse(os.path.exists(warp_full_path))
-        self.assertNotIn('Translate Warp', [c.attrib['Name'] for c in parent.children])
+        self.assertEqual(['Translate Report', 'Translate Graph'], [c.attrib['Name'] for c in parent.children])
         with open(self.report_path) as f:
-            self.assertIsNone(json.load(f)['warp_image'])
+            self.assertNotIn('warp_image', json.load(f))
 
 
 class TestOffsetsChecksumDecidesTheRebuild(unittest.TestCase):

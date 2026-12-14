@@ -4,6 +4,7 @@ Created on Jun 4, 2012
 @author: Jamesan
 """
 
+import dataclasses
 import os
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ import nornir_buildmanager.volumemanager.datanode
 import nornir_buildmanager.volumemanager.mosaicbasenode
 import nornir_buildmanager.volumemanager.transformnode
 import nornir_imageregistration
+import nornir_imageregistration.warp_check
 import nornir_pools
 from nornir_shared import *
 
@@ -121,7 +123,7 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
     # The final relaxed graph translate used: one tab-separated row per edge (TranslateReport.save_graph).
     TranslateGraphPath = nornir_buildmanager.volumemanager.mosaicbasenode.MosaicBaseNode.GetFilename(
         OutputTransformName, "_Graph", Ext=".tsv")
-    # An overlay of the worst pair whose overlap shows tissue warping between captures, when there is one.
+    # Translate wrote a warp overlay here until the warp test became its own pipeline (WarpCheck, 2026-12-12).
     TranslateWarpPath = nornir_buildmanager.volumemanager.mosaicbasenode.MosaicBaseNode.GetFilename(
         OutputTransformName, "_Warp", Ext=".png")
 
@@ -223,8 +225,7 @@ def TranslateTransform(Parameters, TransformNode, FilterNode,
 
             _SaveTranslateReport(translate_report, translate_report_full_path, TranslateReportPath,
                                  TransformParentNode, OutputTransformNode, Logger,
-                                 graph_path=TranslateGraphPath, warp_path=TranslateWarpPath,
-                                 tileset=firstpass_translated_mosaicObj_tileset)
+                                 graph_path=TranslateGraphPath, stale_warp_path=TranslateWarpPath)
 
             print("%s -> %s" % (OutputTransformNode.FullPath,
                                 nornir_imageregistration.MosaicFile.LoadChecksum(OutputTransformNode.FullPath)))
@@ -288,29 +289,20 @@ def _RestoreManualOffsets(offsets_path: str, report_path: str, output_transform_
 
 
 def _SaveTranslateReport(report, report_full_path: str, report_path: str, transform_parent_node,
-                         output_transform_node, Logger, *, graph_path: str, warp_path: str | None = None,
-                         tileset=None) -> None:
+                         output_transform_node, Logger, *, graph_path: str, stale_warp_path: str | None = None) -> None:
     """Write the translate report and its graph beside the mosaic and surface a join that needs review.
 
     :param graph_path: File name of the graph (report.save_graph), in the report's folder.
-    :param warp_path: File name of the warp overlay (report.save_warp_image), in the report's folder. Written
-        when the report has warped pairs and *tileset* (the translated tiles) is given; a stale one is
-        deleted, with its node, when there are none.
+    :param stale_warp_path: File name of the warp overlay translate wrote before the warp test moved to the
+        WarpCheck pipeline; deleted, with its node, since it describes an older layout.
     """
-    if warp_path is not None:
-        warp_full_path = os.path.join(os.path.dirname(report_full_path), warp_path)
-        if report.warped_pairs and tileset is not None:
-            report.save_warp_image(warp_full_path, tileset)
-            warp_node = nornir_buildmanager.volumemanager.datanode.DataNode.Create(Name="Translate Warp",
-                                                                                   Path=warp_path)
-            transform_parent_node.UpdateOrAddChildByAttrib(warp_node, 'Name')
-        else:
-            report.warp_image = None
-            if os.path.exists(warp_full_path):
-                os.remove(warp_full_path)
-            stale = transform_parent_node.GetChildByAttrib('Data', 'Name', 'Translate Warp')
-            if stale is not None:
-                transform_parent_node.remove(stale)
+    if stale_warp_path is not None:
+        stale_full_path = os.path.join(os.path.dirname(report_full_path), stale_warp_path)
+        if os.path.exists(stale_full_path):
+            os.remove(stale_full_path)
+        stale = transform_parent_node.GetChildByAttrib('Data', 'Name', 'Translate Warp')
+        if stale is not None:
+            transform_parent_node.remove(stale)
 
     report.save(report_full_path)
     report_node = nornir_buildmanager.volumemanager.datanode.DataNode.Create(Name="Translate Report",
@@ -334,12 +326,63 @@ def _SaveTranslateReport(report, report_full_path: str, report_path: str, transf
     elif 'NeedsReview' in output_transform_node.attrib:
         del output_transform_node.attrib['NeedsReview']
 
+
+def CheckTranslateWarping(TransformNode, FilterNode, Downsample: int, Logger=None,
+                          seam_index_gap_fraction: float | None = None, sample_fraction: float | None = None,
+                          min_sample_pairs: int | None = None, excess_scalar: float | None = None,
+                          min_overlap: float | None = None, **kwargs):
+    """Spot-check a translate mosaic for tissue warping between captures (nornir_imageregistration.warp_check).
+
+    Writes ``<Transform>_WarpCheck.json`` beside the mosaic, and ``<Transform>_WarpCheck.png`` (the worst warped
+    pair) when a pair is warped; the capture watcher posts their capture_warnings. Skipped when the report
+    was made from the same mosaic (its checksum) with the same settings.
+    """
+    defaults = nornir_imageregistration.warp_check.WarpCheckSettings()
+    settings = nornir_imageregistration.warp_check.WarpCheckSettings(
+        seam_index_gap_fraction=defaults.seam_index_gap_fraction if seam_index_gap_fraction is None else float(seam_index_gap_fraction),
+        sample_fraction=defaults.sample_fraction if sample_fraction is None else float(sample_fraction),
+        min_sample_pairs=defaults.min_sample_pairs if min_sample_pairs is None else int(min_sample_pairs),
+        excess_scalar=defaults.excess_scalar if excess_scalar is None else float(excess_scalar),
+        min_overlap=min_overlap if min_overlap is None else float(min_overlap))
+    level_node = FilterNode.TilePyramid.GetLevel(int(Downsample))
+    if level_node is None:
+        prettyoutput.Log(f"WarpCheck: {FilterNode.FullPath} has no tile level {Downsample}; skipped")
+        return None
+
+    parent = TransformNode.Parent
+    report_path = nornir_buildmanager.volumemanager.mosaicbasenode.MosaicBaseNode.GetFilename(
+        TransformNode.Name, "_WarpCheck", Ext=".json")
+    image_path = nornir_buildmanager.volumemanager.mosaicbasenode.MosaicBaseNode.GetFilename(
+        TransformNode.Name, "_WarpCheck", Ext=".png")
+    stamp = f"{TransformNode.Checksum};{FilterNode.Name};{int(Downsample)};{dataclasses.astuple(settings)}"
+    report_node = parent.GetChildByAttrib('Data', 'Name', 'Warp Check')
+    if report_node is not None and report_node.attrib.get('InputStamp') == stamp and os.path.exists(report_node.FullPath):
+        return None
+
+    report_full_path = os.path.join(parent.FullPath, report_path)
+    report = nornir_imageregistration.warp_check.check_mosaic(
+        TransformNode.FullPath, level_node.FullPath, level_node.Downsample, report_full_path,
+        warp_image_path=os.path.join(parent.FullPath, image_path), settings=settings)
+
+    report_node = nornir_buildmanager.volumemanager.datanode.DataNode.Create(Name="Warp Check", Path=report_path)
+    (_, report_node) = parent.UpdateOrAddChildByAttrib(report_node, 'Name')
+    report_node.attrib['InputStamp'] = stamp
+    image_node = parent.GetChildByAttrib('Data', 'Name', 'Warp Check Image')
+    if report.warp_image is not None:
+        if image_node is None:
+            parent.UpdateOrAddChildByAttrib(
+                nornir_buildmanager.volumemanager.datanode.DataNode.Create(Name="Warp Check Image", Path=image_path),
+                'Name')
+    elif image_node is not None:
+        parent.remove(image_node)
+
     for warning in report.capture_warnings:
-        # About the capture, not the layout (tissue warping between captures): logged, no NeedsReview.
-        message = f"{output_transform_node.FullPath}: {warning}"
+        # About the capture, not the layout: logged as a warning, no NeedsReview.
+        message = f"{TransformNode.FullPath}: {warning}"
         prettyoutput.Log(message)
         if Logger is not None:
             Logger.warning(message)
+    return parent
 
 
 #
