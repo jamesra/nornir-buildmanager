@@ -17,7 +17,7 @@ import pytest
 from hypothesis import example, given
 from hypothesis import strategies as st
 
-from nornir_buildmanager.metadata import sqlite_journal
+from nornir_buildmanager.metadata import sqlite_backend, sqlite_journal
 from nornir_buildmanager.metadata.sqlite_backend import (
     BUSY_TIMEOUT_SECONDS,
     SQLiteMetadataBackend,
@@ -228,3 +228,106 @@ def test_wal_database_held_open_elsewhere_is_not_kept_on_a_share(monkeypatch: py
                 conn.close()
         finally:
             holder.close()
+
+
+def _record_connections(monkeypatch: pytest.MonkeyPatch) -> list[sqlite3.Connection]:
+    """Make every later ``sqlite3.connect`` append its connection to the returned list."""
+    opened: list[sqlite3.Connection] = []
+    real_connect = sqlite3.connect
+
+    def recording_connect(*args, **kwargs) -> sqlite3.Connection:
+        conn = real_connect(*args, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, 'connect', recording_connect)
+    return opened
+
+
+def _is_closed(conn: sqlite3.Connection) -> bool:
+    """True when *conn* was closed; an open connection to a corrupt file still counts as open."""
+    try:
+        conn.execute('SELECT 1')
+    except sqlite3.ProgrammingError:
+        return True
+    except sqlite3.DatabaseError:
+        return False
+    return False
+
+
+def test_connection_to_corrupt_database_is_closed_when_setup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A VolumeData.db that is not a database fails in the journal pragma; the file must not stay open."""
+    _simulate_filesystem(monkeypatch, 'ext4')
+    with tempfile.TemporaryDirectory(dir=_test_dir()) as tmp:
+        backend = SQLiteMetadataBackend(tmp)
+        with open(backend.db_path, 'wb') as f:
+            f.write(b'not a sqlite database, just junk bytes' * 64)
+        opened = _record_connections(monkeypatch)
+        with pytest.raises(sqlite3.DatabaseError):
+            backend.load()
+        # The exception's traceback is still alive here, as it is for a caller that logs or re-raises it.
+        assert len(opened) == 1 and _is_closed(opened[0])
+        os.remove(backend.db_path)  # WinError 32 while the connection is open
+
+
+def test_connection_is_closed_when_leaving_wal_on_a_share_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The documented OperationalError from apply_journal_mode must not leak the new connection."""
+    monkeypatch.setattr(sqlite_backend, 'BUSY_TIMEOUT_SECONDS', 0)
+    with tempfile.TemporaryDirectory(dir=_test_dir()) as tmp:
+        backend = SQLiteMetadataBackend(tmp)
+        _simulate_filesystem(monkeypatch, 'ext4')
+        backend.save(MetadataNode(tag='Volume'))
+        holder = sqlite3.connect(backend.db_path)
+        try:
+            holder.execute('BEGIN')
+            holder.execute('SELECT * FROM nodes').fetchall()
+            _simulate_filesystem(monkeypatch, 'cifs')
+            opened = _record_connections(monkeypatch)
+            with pytest.raises(sqlite3.OperationalError, match='locked'):
+                backend._get_connection()
+            assert len(opened) == 1 and _is_closed(opened[0])
+        finally:
+            holder.close()
+
+
+@pytest.mark.parametrize('error', [sqlite3.OperationalError('database is locked'), KeyboardInterrupt()])
+def test_connection_is_closed_on_any_setup_exception(monkeypatch: pytest.MonkeyPatch, error: BaseException) -> None:
+    """An interrupt during setup closes the connection too, not only sqlite errors."""
+    def failing_apply(conn: sqlite3.Connection, db_path: str) -> str:
+        raise error
+
+    monkeypatch.setattr(sqlite_journal, 'apply_journal_mode', failing_apply)
+    with tempfile.TemporaryDirectory(dir=_test_dir()) as tmp:
+        backend = SQLiteMetadataBackend(tmp)
+        opened = _record_connections(monkeypatch)
+        with pytest.raises(type(error)):
+            backend._get_connection()
+        assert len(opened) == 1 and _is_closed(opened[0])
+
+
+class _ForeignKeysPragmaFails(sqlite3.Connection):
+    """A connection whose foreign_keys pragma fails, the last setup step after connect."""
+
+    def execute(self, sql: str, *args) -> sqlite3.Cursor:
+        if 'foreign_keys' in sql:
+            raise sqlite3.OperationalError('disk I/O error')
+        return super().execute(sql, *args)
+
+
+def test_connection_is_closed_when_the_foreign_keys_pragma_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every setup step after connect is covered, not only the journal mode."""
+    _simulate_filesystem(monkeypatch, 'ext4')
+    real_connect = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def failing_connect(*args, **kwargs) -> sqlite3.Connection:
+        conn = real_connect(*args, factory=_ForeignKeysPragmaFails, **kwargs)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(sqlite3, 'connect', failing_connect)
+    with tempfile.TemporaryDirectory(dir=_test_dir()) as tmp:
+        backend = SQLiteMetadataBackend(tmp)
+        with pytest.raises(sqlite3.OperationalError, match='disk I/O'):
+            backend._get_connection()
+        assert len(opened) == 1 and _is_closed(opened[0])

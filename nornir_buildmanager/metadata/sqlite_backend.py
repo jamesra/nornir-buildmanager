@@ -224,8 +224,13 @@ class SQLiteMetadataBackend(VolumeMetadataBackend):
     def _get_connection(self) -> sqlite3.Connection:
         """Open the database with a busy timeout and the journal mode its filesystem allows."""
         conn = sqlite3.connect(self._db_path, timeout=BUSY_TIMEOUT_SECONDS)
-        sqlite_journal.apply_journal_mode(conn, self._db_path)
-        conn.execute("PRAGMA foreign_keys=ON")
+        try:
+            sqlite_journal.apply_journal_mode(conn, self._db_path)
+            conn.execute("PRAGMA foreign_keys=ON")
+        except BaseException:
+            # A corrupt or locked file must not stay open (and locked on Windows).
+            conn.close()
+            raise
         return conn
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
