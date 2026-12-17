@@ -13,7 +13,7 @@ nornir-build %1 AdjustContrast -Channels "(?!(?i:DAPI|TEM|SEM)$)" -InputFilter S
 title Inverting Output
 nornir-build %1 InvertFilter -Channels "(?!(?i:DAPI|TEM|SEM)$)" -InputFilter LeveledShadingCorrected -OutputFilter InvertedLeveledShadingCorrected
 title Mosaic
-nornir-build %1 Mosaic -Channels "(?!(?i:DAPI|TEM|SEM)$)" -InputFilter LeveledShadingCorrected -RegistrationDownsample 2 -InputTransform Prune -OutputTransform Grid
+nornir-build %1 Mosaic -Channels "(?!(?i:DAPI|TEM|SEM)$)" -InputFilter LeveledShadingCorrected -Downsample 2 -InputTransform Prune -OutputTransform Grid
 title Assemble
 nornir-build %1 Assemble -Channels "(?!(?i:DAPI|TEM|SEM)$)" -Filters ShadingCorrected -Downsample 1 -NoInterlace -Transform Grid
 nornir-build %1 Assemble -Channels "(?!(?i:DAPI|TEM|SEM)$)" -Filters InvertedLeveledShadingCorrected -Downsample 1 -NoInterlace -Transform Grid

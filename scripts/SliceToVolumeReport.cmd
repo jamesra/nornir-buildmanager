@@ -1,4 +1,4 @@
-@nornir-build %1 CreateBlobFilter -InputFilter Leveled -Levels 16,32
+@nornir-build %1 CreateBlobFilter -InputFilter Leveled -Downsample 16,32
 
 @nornir-build %1 AlignSections -NumAdjacentSections 1 -Filters Blob -Downsample 32
 

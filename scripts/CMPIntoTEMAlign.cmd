@@ -18,7 +18,7 @@ REM nornir-build %1 AddStos -File D:\Volumes\RPC1_YYAlignment\565-564.stos -Bloc
 REM nornir-build %1 AddToStosMap -Name FinalStosMap -ControlSection 564 -MappedSection 565
 
 title Merge CMP transforms into TEM transforms
-nornir-build %1 CopyStosGroup -Input CMP -Output Grid -Downsample 16
+nornir-build %1 CopyStosGroup -InputGroup CMP -OutputGroup Grid -Downsample 16
 
 REM The rest is TEMAlign's chain from SliceToVolume, so the CMP sections are composed as the TEM sections are.
 title SliceToVolume
@@ -31,4 +31,4 @@ title LinearizeVolume
 nornir-build %1 LinearizeVolume -InputGroup SliceToVolume -InputDownsample 1 -OutputGroup SliceToVolumeLinear -min_blend 0.005 -max_blend 0.05 -travel_limit 512 -reblend_iterations 8 -reblend_tolerance 0.5
 
 title CreateVikingXML
-nornir-build %1 CreateVikingXML -OutputFile SliceToVolume -StosGroup SliceToVolume1 -StosGroup SliceToVolumeLinear1 -StosMap SliceToVolume
+nornir-build %1 CreateVikingXML -Output SliceToVolume -StosGroup SliceToVolume1 -StosGroup SliceToVolumeLinear1 -StosMap SliceToVolume

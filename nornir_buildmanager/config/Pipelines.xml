@@ -867,7 +867,7 @@
 
 
     <Pipeline Name="Mosaic"
-              Help="Aligns tiles of a filter into a single mosaic.  Writes mosaic transforms only; run Assemble to make the image." Description="Translates each tile into place (Translated_&lt;InputTransform&gt;), then refines it with a grid of control points (the output transform), for each selected section/channel.  No image is assembled." Epilog="Example: nornir-build Mosaic /data/volume -InputFilter Raw8 -InputTransform Prune -OutputTransform Grid -RegistrationDownsample 4">
+              Help="Aligns tiles of a filter into a single mosaic.  Writes mosaic transforms only; run Assemble to make the image." Description="Translates each tile into place (Translated_&lt;InputTransform&gt;), then refines it with a grid of control points (the output transform), for each selected section/channel.  No image is assembled." Epilog="Example: nornir-build Mosaic /data/volume -InputFilter Raw8 -InputTransform Prune -OutputTransform Grid -Downsample 4">
         <Arguments>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
                       help="Section numbers to process.  If omitted all sections are processed.  Values are separated with commas and ranges are indicated by hyphens. Ex: '1,3,5-7' == [1,3,5,6,7]"
@@ -876,7 +876,7 @@
                       type="str"
                       help="Regular expression describing channels to include, * processes all channels"
                       required="False"/>
-            <Argument flag="-RegistrationDownsample" dest="Downsample"
+            <Argument flag="-Downsample,-RegistrationDownsample" dest="Downsample"
                       default="4" type="int" help="Downsample level to use for ir-tools"
                       required="False"/>
             <Argument flag="-InputFilter" dest="InputFilter"
@@ -1042,7 +1042,7 @@
             <Argument flag="-Transform" dest="InputTransformName" default="Translated_Prune"
                       help="Name of the translate mosaic to check" required="False"/>
             <Argument flag="-Downsample" dest="Downsample" default="4" type="int"
-                      help="Tile level to measure (translate's -RegistrationDownsample)" required="False"/>
+                      help="Tile level to measure (Mosaic's -Downsample)" required="False"/>
             <Argument flag="-SeamGapFraction" dest="seam_index_gap_fraction" default="0.25" type="float"
                       help="An overlap is on the return seam when its two tile numbers differ by at least this fraction of the section's tile count (tile numbers follow capture order)."
                       required="False"/>
@@ -1085,7 +1085,7 @@
                       type="str"
                       help="Regular expression describing channels to include, * processes all channels"
                       required="False"/>
-            <Argument flag="-RegistrationDownsample" dest="Downsample"
+            <Argument flag="-Downsample,-RegistrationDownsample" dest="Downsample"
                       default="4" type="int" help="Downsample level to use for ir-tools"
                       required="False"/>
             <Argument flag="-RefineIterations" default="10" dest="RefineIterations"
@@ -1684,7 +1684,7 @@
         </Iterate>
     </Pipeline>
 
-    <Pipeline Name="CreateVikingXML" Help="Create a vikingxml file for use in Viking" Description="Exports volume metadata and image references into a VikingXML manifest for Viking clients." Epilog="Example: nornir-build CreateVikingXML /data/volume -OutputFile MyVolume -StosMap FinalStosMap -StosGroup Grid32 -StosGroup SliceToVolume1">
+    <Pipeline Name="CreateVikingXML" Help="Create a vikingxml file for use in Viking" Description="Exports volume metadata and image references into a VikingXML manifest for Viking clients." Epilog="Example: nornir-build CreateVikingXML /data/volume -Output MyVolume -StosMap FinalStosMap -StosGroup Grid32 -StosGroup SliceToVolume1">
         <Arguments>
             <Argument flag="-StosGroup" dest="StosGroup" action="append"
                       help="Stos group to include (repeat for multiple groups). If not specified only unregistered mosaics are included."
@@ -1694,7 +1694,7 @@
                       required="False"/>
             <Argument flag="-Host" dest="Host"
                       help="Url of volume, overrides the about.xml settings" required="False"/>
-            <Argument flag="-OutputFile" dest="OutputFile"
+            <Argument flag="-Output,-OutputFile" dest="OutputFile"
                       help="Name of file to write .VikingXML is appended to name automatically"
                       required="True"/>
             <Argument flag="-Sections" dest="Sections" type="IntegerList"
@@ -1743,9 +1743,9 @@
 
     <Pipeline Name="CopyStosGroup" Help="Create a SliceToSlice transform group">
         <Arguments>
-            <Argument flag="-Input" dest="SourceGroupName" type="str"
+            <Argument flag="-InputGroup,-Input" dest="SourceGroupName" type="str"
                       help="Source StosGroup to copy transforms from." required="True"/>
-            <Argument flag="-Output" dest="TargetGroupName" type="str"
+            <Argument flag="-OutputGroup,-Output" dest="TargetGroupName" type="str"
                       help="Target StosGroup to copy transform to." required="True"/>
             <Argument flag="-Block" default="TEM" dest="BlockName" type="str"
                       help="Block to create the StosGroup within" required="False"/>
@@ -2022,7 +2022,7 @@
                       required="False"/>
             <Argument flag="-InputFilter" dest="InputFilter"
                       help="Name of filter to create blob filter for" required="True"/>
-            <Argument flag="-Levels" dest="BlobDownsampleLevels"
+            <Argument flag="-Downsample,-Levels" dest="BlobDownsampleLevels"
                       default="1" help="Downsample levels to be blobbed" required="False"/>
             <Argument flag="-Radius" dest="BlobRadius" default="9"
                       help="Radius to calculate variance within" required="False"/>

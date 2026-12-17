@@ -89,7 +89,7 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   --then Prune -Channels '(?!(?i:DAPI|TEM|SEM)$)' -InputFilter ShadingCorrected -Downsample 2 -DefaultThreshold 1.0 \
   --then Histogram -Channels '(?!(?i:DAPI|TEM|SEM)$)' -Filters ShadingCorrected -InputTransform Prune -Downsample 2 \
   --then AdjustContrast -Channels '(?!(?i:DAPI|TEM|SEM)$)' -InputFilter ShadingCorrected -OutputFilter LeveledShadingCorrected -InputTransform Prune -Gamma 1 \
-  --then Mosaic -Channels '(?!(?i:DAPI|TEM|SEM)$)' -InputFilter LeveledShadingCorrected -RegistrationDownsample 2 -InputTransform Prune -OutputTransform Grid \
+  --then Mosaic -Channels '(?!(?i:DAPI|TEM|SEM)$)' -InputFilter LeveledShadingCorrected -Downsample 2 -InputTransform Prune -OutputTransform Grid \
   --then Assemble -Channels '(?!(?i:DAPI|TEM|SEM)$)' -Filters ShadingCorrected -Downsample 1 -NoInterlace -Transform Grid \
   --then ExportImages -Filters ShadingCorrected -Downsample 1 -Output "${VOLUME_DIR}_Mosaic" \
   --then MosaicReport -PruneFilter ShadingCorrected -ContrastFilter Raw8 -AssembleFilter ShadingCorrected -AssembleDownsample 1 -Output ImageReport

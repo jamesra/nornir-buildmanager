@@ -76,10 +76,10 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   -debug -computational_library "$COMP_LIB" "$@" \
   "$VOLUME_DIR" \
   Prune -InputFilter Quantized -Downsample 4 -Channels TEM -DefaultThreshold 400 ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
-  --then Mosaic -InputFilter Quantized -RegistrationDownsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then Mosaic -InputFilter Quantized -Downsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then Assemble -Channels TEM -Filters Quantized -Downsample 16,32 -NoInterlace -Transform Grid ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then AdjustAssembledContrast -InputFilter Quantized -OutputFilter Leveled -Downsample 16,32 -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then AssembleTiles -Filters Quantized -Transform Grid -Channels TEM -Shape 512,512 ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then MosaicReport -PruneFilter Quantized -ContrastFilter Quantized -AssembleFilter Leveled -AssembleDownsample 16 -Output MosaicReport ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then BuildTilePyramids -Channels TEM -Filters Quantized -Downsample 32 ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
-  --then CreateVikingXML -OutputFile Mosaic ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"}
+  --then CreateVikingXML -Output Mosaic ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"}

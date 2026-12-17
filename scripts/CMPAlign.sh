@@ -52,7 +52,7 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   -debug -computational_library "$COMP_LIB" "$@" \
   "$VOLUME_DIR" \
   Assemble -Filters LeveledShadingCorrected -Downsample 2 -NoInterlace -Transform Grid \
-  --then CreateBlobFilter -InputFilter LeveledShadingCorrected -OutputFilter Blob -Levels 2,4,8 -Radius 7 -Median 5 -Max 3 \
+  --then CreateBlobFilter -InputFilter LeveledShadingCorrected -OutputFilter Blob -Downsample 2,4,8 -Radius 7 -Median 5 -Max 3 \
   --then AlignSections -Downsample 8 -Filters Blob -OutputStosMap PotentialRegistrationChain \
   --then AssembleStosOverlays -StosGroup StosBrute -Downsample 8 -StosMap PotentialRegistrationChain \
   --then SelectBestRegistrationChain -StosGroup StosBrute -Downsample 8 -InputStosMap PotentialRegistrationChain -OutputStosMap FinalStosMap \

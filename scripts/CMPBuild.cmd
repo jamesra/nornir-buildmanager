@@ -12,7 +12,7 @@ nornir-build %1 Histogram -Channels "(?!(?i:DAPI|TEM|SEM)$)" -Filters ShadingCor
 title AdjustContrast 
 nornir-build %1 AdjustContrast -Channels "(?!(?i:DAPI|TEM|SEM)$)" -InputFilter ShadingCorrected -OutputFilter LeveledShadingCorrected -InputTransform Prune -Gamma 1
 title Mosaic
-nornir-build %1 Mosaic -Channels "(?!(?i:DAPI|TEM|SEM)$)" -InputFilter LeveledShadingCorrected -RegistrationDownsample 2 -InputTransform Prune -OutputTransform Grid
+nornir-build %1 Mosaic -Channels "(?!(?i:DAPI|TEM|SEM)$)" -InputFilter LeveledShadingCorrected -Downsample 2 -InputTransform Prune -OutputTransform Grid
 title Assemble
 nornir-build %1 Assemble -Channels "(?!(?i:DAPI|TEM|SEM)$)" -Filters ShadingCorrected -Downsample 1 -NoInterlace -Transform Grid
 title ExportImages

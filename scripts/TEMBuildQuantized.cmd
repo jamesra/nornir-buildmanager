@@ -6,7 +6,7 @@ if /I "%~2"=="-Sections" set "SECTIONS_ARG=-Sections %~3"
 title Prune
 nornir-build %1 Prune -InputFilter Quantized -Downsample 4 -Channels TEM -DefaultThreshold 400 %SECTIONS_ARG%
 title Mosaic
-nornir-build %1 Mosaic -InputFilter Quantized -RegistrationDownsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM %SECTIONS_ARG%
+nornir-build %1 Mosaic -InputFilter Quantized -Downsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM %SECTIONS_ARG%
 title Assemble
 nornir-build %1 Assemble -Channels TEM -Filters Quantized -Downsample 16,32 -NoInterlace -Transform Grid %SECTIONS_ARG%
 title AdjustAssembledContrast
@@ -18,4 +18,4 @@ nornir-build %1 MosaicReport -PruneFilter Quantized -ContrastFilter Quantized -A
 title BuildTilePyramids
 nornir-build %1 BuildTilePyramids -Channels TEM -Filters Quantized -Downsample 32 %SECTIONS_ARG%
 title CreateVikingXML
-nornir-build %1 CreateVikingXML -OutputFile Mosaic %SECTIONS_ARG%
+nornir-build %1 CreateVikingXML -Output Mosaic %SECTIONS_ARG%

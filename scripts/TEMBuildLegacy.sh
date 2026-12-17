@@ -64,7 +64,7 @@ exec "$PYTHON" -Xfrozen_modules=off -m nornir_buildmanager \
   Prune -InputFilter Raw8 -Downsample 4 -Channels TEM -DefaultThreshold 10.0 ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then Histogram -Filters Raw8 -InputTransform Prune -Downsample 4 -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then AdjustContrast -InputFilter Raw8 -OutputFilter Leveled -InputTransform Prune -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
-  --then Mosaic -InputFilter Leveled -RegistrationDownsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
+  --then Mosaic -InputFilter Leveled -Downsample 4 -InputTransform Prune -OutputTransform Grid -Channels TEM ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then Assemble -Channels TEM -Filters Leveled -Downsample 8,16,32 -NoInterlace -Transform Grid ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
   --then MosaicReport -PruneFilter Raw8 -ContrastFilter Raw8 -AssembleFilter Leveled -AssembleDownsample 16 -Output MosaicReport ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"} \
-  --then CreateVikingXML -OutputFile Mosaic ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"}
+  --then CreateVikingXML -Output Mosaic ${SECTIONS_ARGS[@]+"${SECTIONS_ARGS[@]}"}
