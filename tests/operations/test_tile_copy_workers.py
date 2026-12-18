@@ -29,9 +29,17 @@ def test_unc_path_is_network() -> None:
     assert tile_ops._is_network_path("//storage/Data/Volumes/RC2")
 
 
-def test_network_destination_uses_network_default(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_network_destination_on_windows_uses_the_windows_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(tile_ops, "_is_network_path", lambda path: True)
-    assert tile_ops._tile_copy_worker_count("Y:/Volumes/RC2") == tile_ops._TILE_COPY_WORKERS_NETWORK_DEFAULT
+    monkeypatch.setattr(tile_ops.os, "name", "nt")
+    assert tile_ops._tile_copy_worker_count("Y:/Volumes/RC2") == tile_ops._TILE_COPY_WORKERS_NETWORK_DEFAULT == 16
+
+
+def test_network_destination_on_linux_uses_four_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CIFS mount on Linux takes creates into one directory one at a time: four workers saturate it."""
+    monkeypatch.setattr(tile_ops, "_is_network_path", lambda path: True)
+    monkeypatch.setattr(tile_ops.os, "name", "posix")
+    assert tile_ops._tile_copy_worker_count("/storage2/RC3") == tile_ops._TILE_COPY_WORKERS_NETWORK_DEFAULT_POSIX == 4
 
 
 def test_env_overrides_network_default(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2177,6 +2177,13 @@ _TILE_COPY_WORKERS_DEFAULT = 3
 # to the Synology share, nornir_shared.files.copy_file): 3 threads 42 files/s, 8 92-94, 16 104, 32 96-102, 64 92-99.
 # Throughput flattens at 16 and dips beyond it, so a fixed 16 beats growing the pool.
 _TILE_COPY_WORKERS_NETWORK_DEFAULT = 16
+# Copy workers for a network destination on Linux (CIFS mount), where creates into one directory run one at a time, and
+# a level's tiles all go into one directory. Measured 2026-12-18 (RC2 tile-size PNGs, this container to the Synology
+# share, nornir_shared.files.copy_file into one folder): 1 thread 289 files/s, 2 550, 4 843, 8 825, 16 827; the real
+# two-stage pipeline wrote 600 tiles at 503 tiles/s with 4 copy workers and 545 with 16, the 16 using 3x the copy
+# thread time (14.7 s against 4.7 s) for the same tiles. Four is where the single directory saturates; more threads
+# only queue creates on the share. build2 (storage2) measured the same plateau.
+_TILE_COPY_WORKERS_NETWORK_DEFAULT_POSIX = 4
 _NETWORK_FILESYSTEMS = frozenset({'cifs', 'smb3', 'smbfs', 'nfs', 'nfs4', '9p', 'fuse.sshfs'})
 _TILE_TWO_STAGE_SAVE_ENV = "NORNIR_TILE_TWO_STAGE_SAVE"
 _TILESET_MAX_IN_FLIGHT_ENV = "NORNIR_TILESET_MAX_IN_FLIGHT"
@@ -2291,13 +2298,14 @@ def _is_network_path(path: str) -> bool:
 def _tile_copy_worker_count(dest_dir: str | None = None) -> int:
     """Copy-stage workers for two-stage save.
 
-    ``NORNIR_TILE_COPY_WORKERS`` overrides. Otherwise 16 for a network destination (see
-    ``_TILE_COPY_WORKERS_NETWORK_DEFAULT``) and 3 for local disks or an unknown destination (815 CIFS io-sweep
-    on Linux favoured 2-3).
+    ``NORNIR_TILE_COPY_WORKERS`` overrides. Otherwise, for a network destination, 16 on Windows (see
+    ``_TILE_COPY_WORKERS_NETWORK_DEFAULT``) and 4 on Linux (``_TILE_COPY_WORKERS_NETWORK_DEFAULT_POSIX``); 3 for
+    local disks or an unknown destination (815 CIFS io-sweep on Linux favoured 2-3).
     """
     default = _TILE_COPY_WORKERS_DEFAULT
     if dest_dir is not None and _is_network_path(dest_dir):
-        default = _TILE_COPY_WORKERS_NETWORK_DEFAULT
+        default = (_TILE_COPY_WORKERS_NETWORK_DEFAULT if os.name == 'nt'
+                   else _TILE_COPY_WORKERS_NETWORK_DEFAULT_POSIX)
     return _positive_int_from_env(
         _TILE_COPY_WORKERS_ENV,
         default,
