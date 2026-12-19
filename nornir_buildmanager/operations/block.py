@@ -1208,24 +1208,9 @@ def StosBrute(Parameters: dict, mapping_node: MappingNode, block_node: BlockNode
     os.makedirs(stos_group_node.FullPath, exist_ok=True)
 
     # Pre-count mapped×control filter pairs for a nested dashboard track.
-    pair_jobs: list[tuple[typing.Any, typing.Any, typing.Any]] = []
-    for MappedSection in AdjacentSections:
-        mapped_section_node = block_node.GetSection(MappedSection)
-        if mapped_section_node is None:
-            Logger.debug(f"StosBrute skips mapping {ControlNumber} <- {MappedSection}: "
-                         f"section {MappedSection} is not in the block (stale mapping)")
-            continue
-        MappedFilterList = list(mapped_section_node.MatchChannelFilterPattern(ChannelsRegEx, FiltersRegEx))
-        ControlFilterList = list(ControlSectionNode.MatchChannelFilterPattern(ChannelsRegEx, FiltersRegEx))
-        for MappedFilter in MappedFilterList:
-            for ControlFilter in ControlFilterList:
-                pair_jobs.append((MappedSection, MappedFilter, ControlFilter))
-
-    total_pairs = sum(
-        1 for _mapped, mapped_filter, control_filter in pair_jobs
-        if brute_stos_needs_replacement(
-            stos_group_node, control_filter, mapped_filter, UseMasks)
-    )
+    pair_tasks = _enumerate_brute_pair_tasks([mapping_node], block_node, ChannelsRegEx, FiltersRegEx,
+                                             stos_group_node, UseMasks, Logger)
+    total_pairs = sum(1 for task in pair_tasks if task.needs_work)
     completed_pairs = 0
     brute_track_id = "stos_brute:pairs"
     brute_label = f"StosBrute {AdjacentSections} → {ControlNumber}"
@@ -1235,7 +1220,8 @@ def StosBrute(Parameters: dict, mapping_node: MappingNode, block_node: BlockNode
     if 'Downsample' in Parameters:
         del Parameters['Downsample']
 
-    for MappedSection, MappedFilter, ControlFilter in pair_jobs:
+    for task in pair_tasks:
+        MappedSection, MappedFilter, ControlFilter = task.mapped_section, task.mapped_filter, task.control_filter
         print("\tMap - " + MappedFilter.FullPath)
         print("\tCtrl - " + ControlFilter.FullPath)
 
@@ -1311,14 +1297,16 @@ def _enumerate_brute_pair_tasks(mappings: list[MappingNode], block_node: BlockNo
             Logger.debug(f"StosBrute skips mappings to control section {ControlNumber}: "
                          "it is not in the block (stale mapping)")
             continue
+        ControlFilterList: list | None = None  # same for every mapped section; listed on first use
         for MappedSection in mapping_node.Mapped:
             mapped_section_node = block_node.GetSection(MappedSection)
             if mapped_section_node is None:
                 Logger.debug(f"StosBrute skips mapping {ControlNumber} <- {MappedSection}: "
                              f"section {MappedSection} is not in the block (stale mapping)")
                 continue
+            if ControlFilterList is None:
+                ControlFilterList = list(ControlSectionNode.MatchChannelFilterPattern(ChannelsRegEx, FiltersRegEx))
             MappedFilterList = list(mapped_section_node.MatchChannelFilterPattern(ChannelsRegEx, FiltersRegEx))
-            ControlFilterList = list(ControlSectionNode.MatchChannelFilterPattern(ChannelsRegEx, FiltersRegEx))
             for MappedFilter in MappedFilterList:
                 for ControlFilter in ControlFilterList:
                     tasks.append(_BrutePairTask(

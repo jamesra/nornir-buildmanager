@@ -741,3 +741,89 @@ def test_a_host_memory_error_is_not_a_gpu_oom():
     _is_gpu_out_of_memory = nornir_imageregistration.mosaic_tileset._is_gpu_out_of_memory
     assert _is_gpu_out_of_memory(MemoryError('std::bad_alloc'))
     assert not _is_gpu_out_of_memory(MemoryError('Unable to allocate 3.2 GiB for an array'))
+
+
+def _brute_trace(control_number: int, mapped_numbers: list[int], missing_sections: set[int],
+                 needs_work: dict[tuple[str, str], bool]) -> list[tuple]:
+    """Run StosBrute on mock sections and return every observable effect, in order.
+
+    Two filters per section (multi-filter), so the mapped x control order is visible.
+    """
+    names = {5: 'c', 4: 'a', 6: 'b', 3: 'd'}
+    sections: dict[int, mock.Mock] = {}
+    for number, label in names.items():
+        if number in missing_sections:
+            continue
+        section = mock.Mock()
+        section.MatchChannelFilterPattern.return_value = [mock.Mock(FullPath=f'{label}1'),
+                                                           mock.Mock(FullPath=f'{label}2')]
+        sections[number] = section
+    block_node = mock.Mock()
+    block_node.GetSection.side_effect = sections.get
+    group = mock.Mock()
+    group.FullPath = 'group'
+    group.GetOrCreateSectionMapping.side_effect = lambda m: (True, mock.Mock(Parent=f'parent{m}'))
+    block_node.GetOrCreateStosGroup.return_value = (True, group)
+    logger = mock.Mock()
+    trace: list[tuple] = []
+
+    def _register(**kw):
+        trace.append(('register', kw['mapped_filter'].FullPath, kw['control_filter'].FullPath, kw['output_path'],
+                      kw['output_type'], kw['use_masks'], kw['test_for_flip']))
+        return mock.Mock(Parent=f"done:{kw['mapped_filter'].FullPath}") if kw['mapped_filter'].FullPath != 'b2' \
+            else None
+
+    def _needs(stos_group, control, mapped, use_masks):
+        return needs_work[(mapped.FullPath, control.FullPath)]
+
+    with mock.patch.object(block_mod, 'brute_stos_needs_replacement', side_effect=_needs), \
+            mock.patch.object(block_mod, 'FilterToFilterBruteRegistration', side_effect=_register), \
+            mock.patch.object(block_mod, 'report_stos_work_progress',
+                              side_effect=lambda *a, **k: trace.append(('progress', a, tuple(sorted(k.items()))))), \
+            mock.patch.object(block_mod.nornir_buildmanager.volumemanager.stosgroupnode.StosGroupNode,
+                              'GenerateStosFilename', side_effect=lambda c, m: f'{m.FullPath}-{c.FullPath}.stos'), \
+            mock.patch.object(block_mod.os, 'makedirs'), \
+            mock.patch('builtins.print', side_effect=lambda *a, **k: trace.append(('print',) + a)):
+        mapping = _mapping(control_number, mapped_numbers)
+        for yielded in block_mod.StosBrute({'Downsample': 32}, mapping, block_node, 'TEM', 'Blob', _LOG_POLAR,
+                                           logger):
+            trace.append(('yield', yielded if isinstance(yielded, str) else
+                          getattr(yielded, 'Parent', yielded) if yielded is not block_node else 'block'))
+    trace.append(('debug', tuple(c.args for c in logger.debug.call_args_list)))
+    trace.append(('other_logs', logger.error.call_count, logger.warning.call_count, logger.info.call_count))
+    return trace
+
+
+def test_stos_brute_pair_order_logs_and_progress_unchanged() -> None:
+    """StosBrute visits mapped x control pairs in the same order with the same logs and progress totals.
+
+    Mapped 4, a stale section 99 (skipped, debug log), and mapped 6 whose second filter yields no stos.
+    The pair at (mapped a2, control c1) does not need work, so the progress total is 7 of 8.
+    """
+    needs = {(m + str(i), 'c' + str(j)): True for m in 'ab' for i in (1, 2) for j in (1, 2)}
+    needs[('a2', 'c1')] = False
+    trace = _brute_trace(5, [4, 99, 6], {99}, needs)
+    expected_pairs = [('a1', 'c1'), ('a1', 'c2'), ('a2', 'c1'), ('a2', 'c2'),
+                      ('b1', 'c1'), ('b1', 'c2'), ('b2', 'c1'), ('b2', 'c2')]
+    registers = [t for t in trace if t[0] == 'register']
+    assert [(t[1], t[2]) for t in registers] == expected_pairs
+    assert [t[3] for t in registers] == [f'{m}-{c}.stos' for m, c in expected_pairs]
+    assert [t[0] for t in trace].count('progress') == 1 + 6  # initial 0/7 plus completed non-None pairs
+    progress = [(t[1], t[2]) for t in trace if t[0] == 'progress']
+    assert progress[0][0][1:3] == (0, 7)
+    assert [p[0][1] for p in progress] == [0, 1, 2, 3, 4, 5, 6]
+    assert {p[0][2] for p in progress} == {7}
+    stale = "StosBrute skips mapping 5 <- 99: section 99 is not in the block (stale mapping)"
+    assert trace[-2] == ('debug', ((stale,),))
+    assert trace[-1] == ('other_logs', 0, 0, 0)
+    assert [t for t in trace if t[0] == 'print'][:4] == [('print', '\tMap - a1'), ('print', '\tCtrl - c1'),
+                                                         ('print', '\tMap - a1'), ('print', '\tCtrl - c2')]
+    kinds = [t[0] if t[0] != 'yield' else t[1] for t in trace]
+    assert kinds[:8] == ['block', 'progress', 'print', 'print', 'parent4', 'register', 'progress', 'done:a1']
+
+
+def test_stos_brute_stale_control_logs_and_registers_nothing() -> None:
+    """A control section missing from the block gives one debug log and no work."""
+    trace = _brute_trace(5, [4], {5}, {})
+    stale = "StosBrute skips mappings to control section 5: it is not in the block (stale mapping)"
+    assert trace == [('debug', ((stale,),)), ('other_logs', 0, 0, 0)]
