@@ -971,7 +971,10 @@ class XElementWrapper(ElementTree.Element):
             #             if NotValid:
             #                 continue
             if '_Link' in m.tag:
-                # TODO: Can this code path ever execute?  Seems like we pre-load the links above
+                # Reached by a wildcard xpath ('*', "*[@Path='0002']"): it matches the stubs that
+                # _replace_links above kept because their VolumeData.xml cannot be read. _replace_link
+                # returns None for those, so they are left out of the results; a named xpath
+                # ('Section') never matches a '*_Link' tag.
                 m_replaced = self._replace_link(m)
                 if m_replaced is None:
                     continue

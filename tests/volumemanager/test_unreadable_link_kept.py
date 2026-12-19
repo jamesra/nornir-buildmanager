@@ -96,6 +96,21 @@ def test_iterating_sections_skips_unreadable_ones(volume_dir: str) -> None:
     assert sorted(c.attrib['Path'] for c in block if c.tag == 'Section_Link') == ['0002', '0003']
 
 
+def test_wildcard_findall_leaves_out_unreadable_stubs(volume_dir: str) -> None:
+    """A wildcard matches the kept *_Link stubs too; findall must not yield them, on the first or a later call."""
+    volume = cast(XContainerElementWrapper, VolumeManager.Load(volume_dir))
+    block = cast(BlockNode, volume.find('Block'))
+
+    for _ in range(2):  # first call fails to load the stubs; the second finds them already marked unreadable
+        found = list(block.findall('*'))
+        assert not any(e.tag.endswith('_Link') for e in found), [e.tag for e in found]
+        assert sorted(e.Number for e in found if e.tag == 'Section') == [1]  # type: ignore[attr-defined]
+
+    assert list(block.findall("*[@Path='0002']")) == []
+    # The stubs are still children of the block.
+    assert sorted(c.attrib['Path'] for c in block if c.tag == 'Section_Link') == ['0002', '0003']
+
+
 @pytest.mark.parametrize('number', [2, 3])
 def test_looking_up_an_unreadable_section_fails_loudly(volume_dir: str, number: int) -> None:
     volume = VolumeManager.Load(volume_dir)
