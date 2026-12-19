@@ -344,7 +344,7 @@ class TestProcessPythonCallMqtt(unittest.TestCase):
 
         Patches the MQTT client below publish_run_event, so the real swallow in _publish_mqtt_message runs.
         """
-        from nornir_shared import prettyoutput
+        from nornir_shared import mqtt_transport
 
         client = mock.Mock()
         client.publish.side_effect = ConnectionError("broker gone")
@@ -355,10 +355,10 @@ class TestProcessPythonCallMqtt(unittest.TestCase):
                 arg_set.Arguments["debug"] = debug
                 raised: BaseException | None = None
                 with (mock.patch("nornir_shared.reflection.get_module_class", return_value=_raising_stage),
-                      mock.patch.object(prettyoutput, "MQTT_AVAILABLE", True),
-                      mock.patch.object(prettyoutput, "MQTT_ENABLE", True),
-                      mock.patch.object(prettyoutput, "_mqtt_initialized", True),
-                      mock.patch.object(prettyoutput, "_mqtt_client", client),
+                      mock.patch.object(mqtt_transport, "MQTT_AVAILABLE", True),
+                      mock.patch.object(mqtt_transport, "MQTT_ENABLE", True),
+                      mock.patch.object(mqtt_transport, "_mqtt_initialized", True),
+                      mock.patch.object(mqtt_transport, "_mqtt_client", client),
                       mock.patch("nornir_buildmanager.pipelinemanager.prettyoutput.CurseString"),
                       mock.patch.object(pm.PipelineManager.logger, "error"),
                       contextlib.redirect_stdout(io.StringIO())):
