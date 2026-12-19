@@ -74,3 +74,17 @@ def test_recording_without_gains_clears_old_gains():
 
     assert 'TileGainsChecksum' not in tile_set_node.attrib
     assert CrushParams.from_attributes(tile_set_node.attrib) is not None
+
+
+def test_png_compress_level_does_not_make_a_recorded_tileset_stale(monkeypatch):
+    """A tileset recorded under one PNG compress level stays current under another (James, 2026-12-19: do not
+    rebuild assembled tilesets because the level changed): the level is recorded nowhere the check reads."""
+    filter_node = _node({**_PARAMS.to_attributes(), 'TileGainsChecksum': 'a'})
+    tile_set_node = _node({})
+    monkeypatch.setattr(noise_crush, 'PNG_COMPRESS_LEVEL', 7)
+    tile_ops._record_crushed_tileset(tile_set_node, filter_node, _PARAMS)
+    assert tile_ops._crushed_tileset_stale_reason(tile_set_node, filter_node, _PARAMS) is None
+
+    monkeypatch.setattr(noise_crush, 'PNG_COMPRESS_LEVEL', 4)
+    assert tile_ops._crushed_tileset_stale_reason(tile_set_node, filter_node, _PARAMS) is None
+    assert 'PNG' not in ''.join(tile_set_node.attrib), 'the compress level must not become a tileset attribute'
