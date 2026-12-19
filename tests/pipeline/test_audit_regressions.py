@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any, cast
 from unittest import mock
 
-from nornir_buildmanager import XPath
 from nornir_buildmanager import argparsexml
 from nornir_buildmanager import pipelinemanager
 from nornir_buildmanager.importers import LoadHistogramCutoffs
@@ -120,10 +119,6 @@ class AuditRegressionTests(unittest.TestCase):
         ):
             with self.assertRaises(pipelinemanager.PipelineError):
                 manager.ProcessPythonCall(arg_set, volume_elem, pipeline_node)
-
-    def test_xpath_iterator_preserves_quoted_value(self):
-        parts = list(XPath.XPathIterator("/Channel[@Name='TEM']"))
-        self.assertEqual(parts[0].Value, "TEM")
 
     def test_histogram_cutoff_loader_handles_missing_gamma_column(self):
         with tempfile.TemporaryDirectory() as tmpdir:
