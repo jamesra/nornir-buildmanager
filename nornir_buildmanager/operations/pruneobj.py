@@ -155,8 +155,6 @@ class PruneObj:
         if PruneObjInstance is None:
             PruneObjInstance = cls.ReadPruneMap(PruneDataNode.FullPath)
 
-        assert (not PruneObjInstance is None)
-
         if OutputTransformNode is None:
             if not hasattr(OutputTransformNode, Threshold):
                 OutputTransformNode.Threshold = Threshold
@@ -226,7 +224,6 @@ class PruneObj:
                 HistogramImageNode.Threshold = Threshold
 
                 PruneObjInstance = PruneObj.ReadPruneMap(PruneDataNode.FullPath)
-                assert PruneObjInstance is not None
 
                 PruneObj.CreateHistogram(PruneObjInstance.MapImageToScore, HistogramXMLFileFullPath)
                 assert (HistogramImageNode.FullPath == HistogramImageFileFullPath)
@@ -380,12 +377,14 @@ class PruneObj:
 
     #
     def WritePruneMap(self, MapImageToScoreFile):
+        """Write the scores as UTF-8 'name<TAB>score' lines sorted by name; write nothing when there are no scores."""
 
         if len(self.MapImageToScore) == 0:
             prettyoutput.LogErr('No prune scores to write to file ' + MapImageToScoreFile)
             return
 
-        with open(MapImageToScoreFile, 'w') as outfile:
+        # UTF-8, not the locale encoding: a score file written on a Windows host is read on Linux hosts.
+        with open(MapImageToScoreFile, 'w', encoding='utf-8') as outfile:
 
             for f in sorted(self.MapImageToScore.keys()):
                 score = self.MapImageToScore[f]
@@ -395,17 +394,17 @@ class PruneObj:
             outfile.close()
 
     @classmethod
-    def ReadPruneMap(cls, MapImageToScoreFile):
+    def ReadPruneMap(cls, MapImageToScoreFile: str) -> 'PruneObj':
+        """Read a score file written by WritePruneMap.
 
-        assert (os.path.exists(MapImageToScoreFile))
-        infile = open(MapImageToScoreFile, 'r')
-        lines = infile.readlines()
-        #      prettyoutput.Log( lines)
-        infile.close()
+        :raises FileNotFoundError: the file does not exist
+        :raises ValueError: the file is empty (an interrupted write)
+        """
+        with open(MapImageToScoreFile, 'r', encoding='utf-8') as infile:
+            lines = infile.readlines()
 
-        assert (len(lines) > 0)
         if len(lines) == 0:
-            return None
+            raise ValueError(f"Prune score file {MapImageToScoreFile} is empty")
 
         MapImageToScore = dict()
 
@@ -421,9 +420,7 @@ class PruneObj:
     def CreateHistogram(MapImageToScore, HistogramXMLFile, MapImageToScoreFile=None):
         if len(MapImageToScore) == 0 and MapImageToScoreFile is not None:
             #         prettyoutput.Log( "Reading scores, MapImageToScore Empty " + MapImageToScoreFile)
-            prune_obj = PruneObj.ReadPruneMap(MapImageToScoreFile)
-            if prune_obj is not None:
-                MapImageToScore = prune_obj.MapImageToScore
+            MapImageToScore = PruneObj.ReadPruneMap(MapImageToScoreFile).MapImageToScore
         #         prettyoutput.Log( "Read scores complete: " + str(self.MapImageToScore))
 
         if len(MapImageToScore) == 0:
