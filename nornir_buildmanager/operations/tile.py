@@ -55,6 +55,7 @@ import nornir_buildmanager.templates
 from nornir_buildmanager.volumemanager import fs_checks
 from nornir_buildmanager.operations import histogram_cleanup
 from nornir_buildmanager.operations import crushlevels
+from nornir_buildmanager.operations import tilecheck
 from nornir_buildmanager.validation import transforms, image
 from nornir_shared.files import RemoveOutdatedFile, OutdatedFile, RemoveInvalidImageFile, ensure_directory, pin_directory_for_worker
 from nornir_shared.histogram import Histogram
@@ -2680,6 +2681,7 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
     prettyoutput.CurseString('Stage', "Assemble Tileset Level 001")
     if Logger is None:
         Logger = logging.getLogger(__name__)
+    job_start = time.time()  # The post-stage tile check requires every tile it samples to be written after this
 
     TileWidth = TileShape[0]
     TileHeight = TileShape[1]
@@ -2857,6 +2859,7 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
             last_tile_submit_time: float | None = None
             t_drain: float | None = None
             remaining_output_tasks = 0
+            written_positions: set[tuple[int, int]] = set()  # (x, y) of the tiles written; empty cells write none
 
             _warn_deprecated_two_stage_save_opt_out(Logger)
 
@@ -2913,6 +2916,7 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
                     output_tile_fullpath = os.path.join(LevelOne.FullPath, tilename)
                     _submit_tile_save(
                         output_tile_fullpath, temp_output_tile_fullpath, tile_image)
+                    written_positions.add((iCol, iRow))
             except BaseException:
                 two_stage_pipeline.abort()
                 raise
@@ -2957,6 +2961,8 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
             LevelOne.GridDimY = expected_grid_dims[0]
             if crush_params is not None:
                 _record_crushed_tileset(tile_set_node, filter_node, crush_params)
+            tilecheck.check_tileset_levels(tile_set_node, filter_node, [(LevelOne, None)], job_start, Logger,
+                                           level_one_written=written_positions)
 
         finally:
             # Stage pools must not leak when assemble raises (#142).
@@ -3500,6 +3506,9 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
     """ @PyramidNode
         Build the image pyramid for the specified path.  We expect the "001" level of the pyramid to be pre-populated"""
     prettyoutput.CurseString('Stage', "BuildPyramids")
+    Logger = kwargs.get('Logger') or logging.getLogger(__name__)
+    job_start = time.time()  # The post-stage tile check requires every tile it samples to be written after this
+    level_writes: list[tilecheck.PyramidLevelWrite] = []  # The tiles this run wrote, per level
 
     SavePyramidNode = False
     pool = None
@@ -3801,6 +3810,9 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
                 f"{InputPyramidFullPath} could not be built:\n  " + "\n  ".join(failed_tiles))
 
         WrittenToUpLevel = frozenset(WrittenToThisLevel)
+        if WrittenToThisLevel:
+            level_writes.append(tilecheck.PyramidLevelWrite(OutputTileDir, float(thisLevel), InputTileDir,
+                                                            float(upLevel), WrittenToUpLevel))
 
         # Only a level whose every tile was written under the rule records its quantization; else it stays stale.
         if crush_target is not None and not level_failed and len(SourceFileBaseNames) > 0:
@@ -3809,6 +3821,16 @@ def BuildTilePyramids(PyramidNode=None, Levels=None, **kwargs):
 
     if crush_rule and crushlevels.update_rule(PyramidNode, filter_node, PyramidNode.Levels):
         SavePyramidNode = True
+
+    if level_writes and tilecheck.is_checked(filter_node, InputPyramidFullPath, Logger):
+        # Level 1 is only read here: one listing confirms it still holds every tile (the first source's, if listed)
+        level_one_dir = os.path.join(InputPyramidFullPath, LevelFormatStr % 1)
+        if FirstSourceListing is not None and FirstSourceListing[0] == level_one_dir:
+            level_one_count = len(FirstSourceListing[1][0])
+        else:
+            level_one_count = len(_image_basenames_in_dir(level_one_dir, PyramidNode.ImageFormatExt))
+        tilecheck.check_tile_pyramid_levels(PyramidNode, filter_node, level_writes, level_one_count, job_start,
+                                            Logger)
 
     if pool is not None:
         # pool.shutdown()
@@ -4390,6 +4412,7 @@ def _build_final_tileset_level(tile_set_node, source_level, final_downsample: in
     :param finest_grid: (rows, columns) of the finest level, at *finest_downsample*
     :param force: Rebuild even if the level exists, because *source_level* was rebuilt in this run
     :param filter_node: The tileset's filter; a crushed one quantizes the level with its own parameters (crushlevels)
+    :returns: (generator return value) the level node when this call wrote its tiles, else None
     """
     grid = (math.ceil(finest_grid[0] * finest_downsample / final_downsample),
             math.ceil(finest_grid[1] * finest_downsample / final_downsample))
@@ -4402,7 +4425,7 @@ def _build_final_tileset_level(tile_set_node, source_level, final_downsample: in
             valid, _reason = level.IsValid()
             force = not valid or not crushlevels.level_is_current(level, filter_node)
         if not force:
-            return
+            return None
         level.Clean("Final tileset level is out of date")
         [added, level] = tile_set_node.UpdateOrAddChildByAttrib(new_level_node, 'Downsample')
     level.GridDimX = grid[1]
@@ -4419,6 +4442,7 @@ def _build_final_tileset_level(tile_set_node, source_level, final_downsample: in
         crushlevels.record_level(level, level_crush)
     yield tile_set_node
     prettyoutput.Log(f"\nTileset level {final_downsample} completed")
+    return level if built else None
 
 
 def _clean_levels_past_final(tile_set_node, final_downsample: float) -> bool:
@@ -4477,6 +4501,8 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
                                                     TileWidth, TileHeight)
     pyramid_complete = False  # True when the power-of-2 levels stopped at the final downsample
     level_rebuilt = False  # The current MinResolutionLevel was (re)built in this run
+    job_start = time.time()  # The post-stage tile check requires every tile it samples to be written after this
+    built_levels: list[tuple[Any, Any]] = []  # (level, the finer level it was built from) written in this run
 
     while MinResolutionLevel is not None:
 
@@ -4596,6 +4622,7 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
             yield tile_set_node
             prettyoutput.Log("\nTileset level %d completed" % NextLevelNode.Downsample)
             level_rebuilt = True
+            built_levels.append((NextLevelNode, MinResolutionLevel))
         else:
             logging.info("Level was already generated " + str(tile_set_node))
             if memory_inputs is not None:
@@ -4608,15 +4635,19 @@ def _build_tileset_pyramid_levels(tile_set_node, HighestDownsample=None, pool=No
 
     if (pyramid_complete and final_downsample is not None and final_downsample > MinResolutionLevel.Downsample
             and (HighestDownsample is None or final_downsample <= float(HighestDownsample))):
-        yield from _build_final_tileset_level(
+        final_level = yield from _build_final_tileset_level(
             tile_set_node, MinResolutionLevel, final_downsample, finest_grid, finest_downsample,
             input_temp_dir, memory_inputs, force=level_rebuilt, Logger=Logger, filter_node=filter_node)
+        if final_level is not None:
+            built_levels.append((final_level, MinResolutionLevel))
     if memory_inputs is not None:
         memory_inputs.clear()
 
     if final_downsample is not None and \
             _clean_levels_past_final(tile_set_node, max(float(final_downsample), finest_downsample)):
         yield tile_set_node
+
+    tilecheck.check_tileset_levels(tile_set_node, filter_node, built_levels, job_start, Logger)
 
     if crushlevels.rule_applies(filter_node) and \
             crushlevels.update_rule(tile_set_node, filter_node, tile_set_node.Levels):
