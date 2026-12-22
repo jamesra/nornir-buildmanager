@@ -97,3 +97,21 @@ def test_assembly_pool_limit_has_a_floor_a_strip_fits_in():
     assert floor >= 2 * 2 ** 30
     assert tile_ops._assembly_pool_limit_bytes(int(0.5 * 2 ** 30)) == floor
     assert tile_ops._assembly_pool_limit_bytes(floor + 1) == floor + 1
+
+
+def test_aborting_the_tile_save_pipeline_ignores_sigint_until_it_has_stopped_its_threads():
+    """A second Ctrl-C inside abort() left the process unable to exit; the handler is ignored during it and restored."""
+    import signal
+    seen = []
+    pipeline = tile_ops._TwoStageTileSavePipeline(encode_workers=1, copy_workers=1, bpp=8)
+    real_shutdown = pipeline._encode_executor.shutdown
+
+    def shutdown(*args, **kwargs):
+        seen.append(signal.getsignal(signal.SIGINT))
+        return real_shutdown(*args, **kwargs)
+
+    pipeline._encode_executor.shutdown = shutdown
+    before = signal.getsignal(signal.SIGINT)
+    pipeline.abort()
+    assert seen == [signal.SIG_IGN]
+    assert signal.getsignal(signal.SIGINT) == before

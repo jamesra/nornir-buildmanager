@@ -22,6 +22,7 @@ import numpy
 import datetime
 import concurrent.futures
 import tempfile
+import signal
 import threading
 import warnings
 import os
@@ -2384,6 +2385,19 @@ def _encode_tile_to_temp(
     )
 
 
+@contextlib.contextmanager
+def _sigint_ignored() -> Iterator[None]:
+    """Ignore SIGINT in the block, then restore the handler. Only the main thread can change handlers; elsewhere a no-op."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
 class _TwoStageTileSavePipeline:
     """Encode tiles to local temp, then copy to dest via a bounded queue.
 
@@ -2513,16 +2527,20 @@ class _TwoStageTileSavePipeline:
         Without this the copy consumers stay blocked on the queue and the process cannot exit (RC2 1240, 2026-11-05:
         an allocation failure in assembly left nornir-build hung in interpreter shutdown).
         """
-        for task in self._active_encode:
-            task.cancel()
-        wait(self._active_encode)
-        self._active_encode.clear()
-        self._copy_queue.join()
-        for _ in range(self._copy_workers):
-            self._copy_queue.put(None)
-        wait(self._copy_futures)
-        self._encode_executor.shutdown(wait=True)
-        self._copy_executor.shutdown(wait=True)
+        # A second Ctrl-C inside this cleanup raised KeyboardInterrupt from a thread join and left the process unable
+        # to exit (RC2-v2 AssembleTiles, 2026-12-22: 128 encode threads blocked on the executor's idle-semaphore lock
+        # in the interpreter-exit join). The cleanup finishes in seconds, so interrupts wait until it is done.
+        with _sigint_ignored():
+            for task in self._active_encode:
+                task.cancel()
+            wait(self._active_encode)
+            self._active_encode.clear()
+            self._copy_queue.join()
+            for _ in range(self._copy_workers):
+                self._copy_queue.put(None)
+            wait(self._copy_futures)
+            self._encode_executor.shutdown(wait=True)
+            self._copy_executor.shutdown(wait=True)
 
 
 @dataclass(frozen=True)
