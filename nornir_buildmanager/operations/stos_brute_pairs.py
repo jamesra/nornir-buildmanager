@@ -359,9 +359,10 @@ def _init_gpu_pair_worker(log_queue: Any, log_level: int, pool_limit: int | None
         nornir_imageregistration.cp.get_default_memory_pool().set_limit(size=int(pool_limit))  # pyright: ignore[reportAttributeAccessIssue]
 
 
-GPU_WORKER_OOM_RETRY_WAITS_S: tuple[float, ...] = (5.0, 30.0, 120.0)
+GPU_WORKER_OOM_RETRY_WAITS_S: tuple[float, ...] = nornir_imageregistration.mosaic_tileset._GPU_OOM_RETRY_WAITS_S
 """Waits before re-running a pair the GPU had no memory for. The GPU is shared (other lanes, other pipelines);
-memory held by another process is often returned within minutes."""
+memory held by another process is often returned within minutes. One definition, shared with tile assembly's strip
+retries (``mosaic_tileset._GPU_OOM_RETRY_WAITS_S``)."""
 
 
 GPU_WORKER_OOM_DEFERRALS: int = 6

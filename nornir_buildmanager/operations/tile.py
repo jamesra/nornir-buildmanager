@@ -87,6 +87,16 @@ estimated_max_temp_image_area = None
 # (RPC3 section 601: uncapped Estimate ≈ 2.5e9 px collapsed to one strip).
 _MAX_TEMP_IMAGE_AREA_PIXELS = 512 * 1024 * 1024  # 512 megapixels
 
+# Host-RAM budget per strip pixel in EstimateMaxTempImageArea. Throughput only: tiles do not depend on strip width.
+_ESTIMATE_BYTES_PER_PIXEL = 2  # float16 per pixel
+_ESTIMATE_IMAGES_PER_TILE = 2  # the assembled image and the distance image
+# The raw tile, the assembled individual tile and the full composite image are in memory at once.
+_ESTIMATE_COPIES_IN_MEMORY = 3
+# Headroom on the estimate. PROVISIONAL: never measured; peak RSS per strip pixel on one large section would settle it.
+_ESTIMATE_SAFETY_FACTOR = 2
+# Area used when psutil is missing and available memory cannot be read: 1 Gpx.
+_ESTIMATE_FALLBACK_AREA_PIXELS = 1 << 30
+
 
 def _format_pixel_area_log(area_px: int | float) -> str:
     """Format a pixel-area limit for logs (px and Mpx, not memory MB)."""
@@ -103,16 +113,12 @@ def EstimateMaxTempImageArea() -> int:
         except ImportError:
             prettyoutput.LogErr(
                 "Could not import psutil to estimate available memory.  Set -MaxWorkingImageArea manually or run 'pip install psutil'")
-            return 1 << 30  # Try a gigabyte of memory
+            return _ESTIMATE_FALLBACK_AREA_PIXELS
 
         memory_data = psutil.virtual_memory()
-        bytes_per_pixel = int(2)  # We use float16 for each pixel
-        num_images_per_tile = int(2)  # The assembled image and the distance image
-        num_duplicate_copies_in_memory = int(3)
-        # At most we need the raw tile (and distance image), the assembled individual tile (and distance image), and the full composite image (and distance image) we are building
-        safety_factor = int(2)
         estimated_max_temp_image_area = int(memory_data.available / (
-                bytes_per_pixel * num_images_per_tile * num_duplicate_copies_in_memory * safety_factor))
+                _ESTIMATE_BYTES_PER_PIXEL * _ESTIMATE_IMAGES_PER_TILE * _ESTIMATE_COPIES_IN_MEMORY
+                * _ESTIMATE_SAFETY_FACTOR))
         if estimated_max_temp_image_area > _MAX_TEMP_IMAGE_AREA_PIXELS:
             prettyoutput.Log(
                 "Maximum temporary image area capped from {0} to {1} for strip assembly.".format(
@@ -129,7 +135,9 @@ def EstimateMaxTempImageArea() -> int:
 # The CuPy pool limit this process last set for tile assembly; a limit set by anything else is left alone.
 _assembly_pool_limit: int | None = None
 
-# Smallest CuPy pool limit a tile-assembly process gets. The share of free device memory can be tiny when other lanes
+# Smallest CuPy pool limit a tile-assembly process gets. PROVISIONAL: one section measured (67 Mpx strip, 1.0 GiB); a
+# second section of a different tile size would settle it.
+# The share of free device memory can be tiny when other lanes
 # peak as a section starts (StosBrute's 0.5 GiB floor applied): then no strip fits and the section fell back to NumPy
 # at once with 0 tiles on the GPU. build2, RC3-v2 on 1.7.71: 6 of 8 fallbacks had a 0.5-0.8 GiB cap and failed
 # allocating 7-34 MB with the pool at its limit. A strip of 67 Mpx holds about 1.0 GiB plus the decoded tiles it warps
