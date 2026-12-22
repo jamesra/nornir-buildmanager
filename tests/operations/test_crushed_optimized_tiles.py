@@ -94,6 +94,6 @@ def test_assembly_pool_limit_has_a_floor_a_strip_fits_in():
     """A small share of free GPU memory (other lanes peaking as the section starts) is raised to the floor, so the
     strip's allocation can succeed or retry for memory instead of failing with 0 tiles done."""
     floor = tile_ops._ASSEMBLY_MIN_POOL_BYTES
-    assert floor >= 3 * 2 ** 30
+    assert floor >= 2 * 2 ** 30
     assert tile_ops._assembly_pool_limit_bytes(int(0.5 * 2 ** 30)) == floor
     assert tile_ops._assembly_pool_limit_bytes(floor + 1) == floor + 1

@@ -132,10 +132,11 @@ _assembly_pool_limit: int | None = None
 # Smallest CuPy pool limit a tile-assembly process gets. The share of free device memory can be tiny when other lanes
 # peak as a section starts (StosBrute's 0.5 GiB floor applied): then no strip fits and the section fell back to NumPy
 # at once with 0 tiles on the GPU. build2, RC3-v2 on 1.7.71: 6 of 8 fallbacks had a 0.5-0.8 GiB cap and failed
-# allocating 7-34 MB with the pool at its limit. A strip of 134 Mpx holds 1.6 GiB plus the decoded tiles it warps
-# (section 11, CuPy pool after the first strip); a 1.8 GiB cap ran 2,401 tiles before it ran out. At this floor a
+# allocating 7-34 MB with the pool at its limit. A strip of 67 Mpx holds about 1.0 GiB plus the decoded tiles it warps
+# (section 11, 400 tiles; 134 Mpx held 2 GiB, and 8 lanes at a 3 GiB floor oversubscribed the 24 GB card). A 1.8 GiB cap
+# ran 2,401 tiles at 134 Mpx before it ran out. At this floor a
 # genuinely full card fails the allocation and the strip retries after waiting (5 + 30 + 120 s) for memory to free.
-_ASSEMBLY_MIN_POOL_BYTES = 3 * 2 ** 30
+_ASSEMBLY_MIN_POOL_BYTES = 2 * 2 ** 30
 
 
 def _assembly_pool_limit_bytes(share_bytes: int) -> int:
