@@ -23,6 +23,13 @@ import nornir_shared.prettyoutput as prettyoutput
 CRUSHED_PRUNE_SCORE_UNITS = 'Level1NoiseSteps'
 
 
+#: Prune score below which a tile is dropped when no tolerance is given. Pipelines pass the section's Threshold
+#: (default 0.0, see _GetThreshold), so this applies only to direct callers.
+#: PROVISIONAL: no recorded source (a49124b); settle from the prune-score histograms of a few sections with known
+#: blank tiles, or drop the default and require the argument.
+DEFAULT_PRUNE_TOLERANCE = 5
+
+
 class PruneObj:
     """Executes ir-prune and produces a histogram"""
 
@@ -37,7 +44,7 @@ class PruneObj:
     def __init__(self, MapToImageScore=None, Tolerance=None):
         self.Tolerance = Tolerance
         if self.Tolerance is None:
-            self.Tolerance = 5
+            self.Tolerance = DEFAULT_PRUNE_TOLERANCE
 
         if MapToImageScore is None:
             self.MapImageToScore = dict()
@@ -474,7 +481,7 @@ class PruneObj:
 
         print("Created Histogram %s" % HistogramXMLFile)
 
-    def WritePruneMosaic(self, path, SourceMosaic, TargetMosaic='prune.mosaic', Tolerance=5):
+    def WritePruneMosaic(self, path, SourceMosaic, TargetMosaic='prune.mosaic', Tolerance=DEFAULT_PRUNE_TOLERANCE):
         '''
         Remove tiles from the source mosaic with scores less than Tolerance and
         write the new mosaic to TargetMosaic.

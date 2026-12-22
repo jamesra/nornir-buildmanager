@@ -37,9 +37,12 @@ from nornir_buildmanager.operations.segmentationtraining.wkt import (
 
 _logger = logging.getLogger(__name__)
 
+# Locations per OData request: throughput only (the export pages through all of them). Value from a9db3cb.
 ODATA_PAGE_SIZE = 16384
 # ASP.NET EnableQueryAttribute default; $filter AST nodes above this return 400.
 ODATA_MAX_FILTER_NODES = 100
+# Nodes kept free below ODATA_MAX_FILTER_NODES in case estimate_odata_filter_nodes undercounts the server's
+# parse tree (a9db3cb); a request limit, not a result.
 ODATA_FILTER_NODE_MARGIN = 10
 # Socket timeout per blocking operation (connect, or a gap between reads), not a cap on the
 # whole page. Generous because the server may compute a full ODATA_PAGE_SIZE page before the

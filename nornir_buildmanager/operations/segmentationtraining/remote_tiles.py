@@ -53,8 +53,12 @@ _logger = logging.getLogger(__name__)
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 INDEX_NAME = "_index.json"
 VOLUME_STATE_NAME = "_volume.json"
+# HTTP client limits for reading another server's tiles: retry policy and politeness, not results. Values from
+# 8e5b6ca (export a volume on another server via -VikingXML); no measurement recorded.
 _MAX_REDIRECTS = 4
 _RETRIES = 3
+#: First wait before a retry after a 5xx or socket error; it doubles each attempt.
+_RETRY_BACKOFF_S = 0.4
 _TIMEOUT_SECONDS = 60.0
 DEFAULT_FETCH_THREADS = 8
 
@@ -127,7 +131,7 @@ def default_http_get(url: str, headers: Mapping[str, str] | None = None) -> Http
             except (OSError, http.client.HTTPException) as exc:
                 last_error = exc
                 _drop_connection(parts.scheme, parts.netloc)
-                time.sleep(0.4 * (2**attempt))
+                time.sleep(_RETRY_BACKOFF_S * (2**attempt))
         if response is None:
             raise OSError(f"GET {target} failed: {last_error}")
         if response.status in (301, 302, 303, 307, 308) and "location" in response.headers:

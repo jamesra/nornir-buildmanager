@@ -838,9 +838,9 @@ class MRCImport:
 
         data_range = MRCImport.SampledDataRange(mrc_obj) if bpp is None else None
 
-        num_bins = 256
-        if bpp is None or bpp >= 11:
-            num_bins = 2048
+        num_bins = shared.LOW_BPP_HISTOGRAM_BINS
+        if bpp is None or bpp >= shared.HIGH_BPP_HISTOGRAM_MIN_BPP:
+            num_bins = shared.HIGH_BPP_HISTOGRAM_BINS
 
         def consume(task):
             """Fold one finished tile into the composite and release its buffer."""
@@ -1093,6 +1093,23 @@ class MRCImport:
         return mosaic
 
 
+# MRC header and SerialEM extended-header encodings, fixed by the format (IMOD mrc_format.txt).
+#: Machine stamp (header byte 212) of a big-endian file: 0x11 0x11.
+MRC_MACHINE_STAMP_BIG_ENDIAN: int = 17
+#: Machine stamp (header byte 212) of a little-endian file: 0x44 0x41.
+MRC_MACHINE_STAMP_LITTLE_ENDIAN: int = 68
+#: The ``imodStamp`` word that marks an IMOD-written header ('IMOD' as an int32).
+MRC_IMOD_STAMP: int = 1146047817
+#: Extended header: tilt angle is stored x100 (degrees).
+MRC_TILT_ANGLE_SCALE: float = 100.0
+#: Extended header: stage X/Y are stored x25 (microns).
+MRC_STAGE_COORD_SCALE: float = 25.0
+#: Extended header: magnification is stored /100.
+MRC_MAGNIFICATION_SCALE: float = 100.0
+#: Extended header: intensity is stored x25000.
+MRC_INTENSITY_SCALE: float = 25000.0
+
+
 class MRCFile:
     """
     Reads a SerialEM mrc file
@@ -1128,9 +1145,9 @@ class MRCFile:
     def IsBigEndian(Header: bytes) -> bool:
         """Returns true if the mrc header indicates the file is big endian"""
         (EndianStamp,) = struct.unpack('I', Header[0xD4:0xD8])
-        if EndianStamp == 17:
+        if EndianStamp == MRC_MACHINE_STAMP_BIG_ENDIAN:
             return True
-        elif EndianStamp == 68:
+        elif EndianStamp == MRC_MACHINE_STAMP_LITTLE_ENDIAN:
             return False
         else:
             Warning('ENDIAN Value in MRC header incorrect, defaulting to Little Endian')
@@ -1194,7 +1211,7 @@ class MRCFile:
         (obj.tile_header_size, obj.tile_header_flags,) = struct.unpack(obj.EndianChar + 'HH', Header[0x80:0x84])
 
         (imod_stamp,) = struct.unpack(obj.EndianChar + 'I', Header[0x98: 0x9C])
-        if imod_stamp == 1146047817:
+        if imod_stamp == MRC_IMOD_STAMP:
             (obj.imod_flags,) = struct.unpack(obj.EndianChar + 'I', Header[0x9C: 0xA0])
 
         (img_origin_x, img_origin_y, img_origin_z,) = struct.unpack(obj.EndianChar + 'fff', Header[0xC4: 0xD0])
@@ -1510,7 +1527,7 @@ class MRCTileHeader:
         # because TranslateToZeroOrigin absorbs a uniform offset.
         if tile_flags & MRCTileHeaderFlags.TiltAngle:
             (obj.tilt_angle,) = struct.unpack(Endian + 'h', header[offset:offset + 2])
-            obj.tilt_angle = float(obj.tilt_angle) / 100.0  # type: ignore[arg-type]
+            obj.tilt_angle = float(obj.tilt_angle) / MRC_TILT_ANGLE_SCALE  # type: ignore[arg-type]
             offset += 2
 
         if tile_flags & MRCTileHeaderFlags.PieceCoord:
@@ -1521,18 +1538,18 @@ class MRCTileHeader:
 
         if tile_flags & MRCTileHeaderFlags.StageCoord:
             (sx, sy,) = struct.unpack(Endian + 'hh', header[offset:offset + 4])
-            obj.stage_coords = numpy.asarray((sx, sy), dtype=numpy.float32) / 25.0
+            obj.stage_coords = numpy.asarray((sx, sy), dtype=numpy.float32) / MRC_STAGE_COORD_SCALE
             obj._pixel_coords = MRCTileHeader.calculate_pixel_coords(obj.stage_coords, nm_per_pixel)
             offset += 4
 
         if tile_flags & MRCTileHeaderFlags.Magnification:
             (obj.mag,) = struct.unpack(Endian + 'h', header[offset:offset + 2])
-            obj.mag = float(obj.mag) * 100.0  # type: ignore[arg-type]
+            obj.mag = float(obj.mag) * MRC_MAGNIFICATION_SCALE  # type: ignore[arg-type]
             offset += 2
 
         if tile_flags & MRCTileHeaderFlags.Intensity:
             (obj.intensity,) = struct.unpack(Endian + 'h', header[offset:offset + 2])
-            obj.intensity = float(obj.intensity) / 25000.0  # type: ignore[arg-type]
+            obj.intensity = float(obj.intensity) / MRC_INTENSITY_SCALE  # type: ignore[arg-type]
             offset += 2
 
         if tile_flags & MRCTileHeaderFlags.Exposure:

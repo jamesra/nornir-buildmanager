@@ -278,8 +278,7 @@ def RefuseUnprovenAngleReversal(stos_group_node: volumemanager.StosGroupNode, Ty
 def reverse_angle_for_rigid_transforms(filename: str) -> tuple[bool, nornir_imageregistration.transforms.Rigid | None]:
     """"If the transform is a rigid transform, then we need to invert the angle if it is older than 11/28/2023"""
 
-    cutoff_date = datetime.datetime(2023, 11, 28)
-    cutoff_value = cutoff_date.timestamp()
+    cutoff_value = ANGLE_CONVENTION_CUTOFF.timestamp()
 
     stos_stats = os.stat(filename)
     if stos_stats.st_mtime >= cutoff_value: #Check if the file has been modified after the cutoff date

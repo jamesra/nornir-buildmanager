@@ -869,9 +869,9 @@ class SerialEMIDocImport:
         if bpp is None:
             bpp = nornir_shared.images.GetImageBpp(listfilenames[0])
 
-        num_bins = 256
-        if bpp is not None and bpp >= 11:
-            num_bins = 2048
+        num_bins = shared.LOW_BPP_HISTOGRAM_BINS
+        if bpp is not None and bpp >= shared.HIGH_BPP_HISTOGRAM_MIN_BPP:
+            num_bins = shared.HIGH_BPP_HISTOGRAM_BINS
 
         maxVal = idoc_data.Max
         if idoc_data.CameraBpp is not None:

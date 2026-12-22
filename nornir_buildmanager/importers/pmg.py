@@ -63,6 +63,11 @@ def Import(VolumeElement, ImportPath, scaleValueInNm, extension=None, *args, **k
 
 DEBUG = False
 
+#: Tile overlap fraction assumed when the caller gives none; it sets the initial tile layout of a PMG import.
+#: PROVISIONAL: no recorded source (a49124b); settle by measuring the overlap of neighbouring tiles in a few PMG
+#: captures (or reading it from the acquisition software's settings) and storing that.
+DEFAULT_TILE_OVERLAP = 0.1
+
 '''#PMG Files are expected to have this naming convention:
        # Slide#_Block#_Initials_Mag_Spot_Probe
        # Only the last two, Spot and Probe, are used as section #
@@ -120,7 +125,7 @@ class PMGImport(object):
 
         # If the user did not supply a value, use a default
         if TileOverlap is None:
-            TileOverlap = 0.10
+            TileOverlap = DEFAULT_TILE_OVERLAP
 
         if TargetBpp is None:
             TargetBpp = 8
@@ -249,7 +254,7 @@ class PMGImport(object):
 
 def ParsePMG(filename, TileOverlapPercent=None):
     if TileOverlapPercent is None:
-        TileOverlapPercent = 0.1
+        TileOverlapPercent = DEFAULT_TILE_OVERLAP
 
     # Create a dictionary to store tile position
     Tiles = dict()

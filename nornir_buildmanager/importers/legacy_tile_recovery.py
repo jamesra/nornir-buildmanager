@@ -50,6 +50,9 @@ import nornir_buildmanager.templates
 from nornir_buildmanager.importers.idoc import IDoc
 
 #: Every training pair must correlate at least this well with its raw tile in the chosen orientation.
+#: It rejects an orientation or 2022 numbering mismatch (524830c, #153).
+#: PROVISIONAL: no survey; settle by listing the per-pair correlations of correct and mismatched orientations on the
+#: RC3 sections recovered so far and placing the floor in the gap between them.
 MIN_CORRELATION = 0.9
 #: Training pairs per section, spread over the idoc, besides each damaged tile's idoc neighbours.
 TRAINING_TILES = 8

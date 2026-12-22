@@ -24,6 +24,18 @@ from nornir_buildmanager.metadata import shadow_write, sqlite_read
 
 VOLUME_DATA_FILENAME = 'VolumeData.xml'
 
+# Retry limits for saving VolumeData.xml over SMB/CIFS, where a directory can be briefly invisible after a Clean or
+# a folder move and a handle can stay open on it (WinError 32). Retry policy, not a result: values from a9db3cb
+# (AdoptVikingVolume folder moves); no measurement recorded. AdoptVikingVolume's own save retry reads the SAVE_ ones.
+#: Attempts to write the temporary file while its folder is missing; waits grow by _MISSING_DIR_BACKOFF_S each try.
+_WRITE_TEMP_ATTEMPTS = 5
+#: Attempts to replace VolumeData.xml with the temporary file.
+SAVE_REPLACE_ATTEMPTS = 8
+_MISSING_DIR_BACKOFF_S = 0.05
+#: Doubling wait for a file still in use, capped at SAVE_IN_USE_BACKOFF_MAX_S.
+SAVE_IN_USE_BACKOFF_S = 0.5
+SAVE_IN_USE_BACKOFF_MAX_S = 8.0
+
 ContainerSignature = tuple[int, int, int]
 """``(size, mtime_ns, inode)`` of a container file. Another writer's save replaces the file, so the inode changes
 even when the size matches and both writes fall inside one timestamp tick."""
@@ -199,14 +211,14 @@ class XmlContainerStorage:
                     f"No meta data produced for XML element {element} writing to {self.filename}")
 
         last_open_error: OSError | None = None
-        for attempt in range(5):
+        for attempt in range(_WRITE_TEMP_ATTEMPTS):
             try:
                 write_temp_file()
                 break
             except FileNotFoundError as e:
                 last_open_error = e
                 ensure_directory(container_dir)
-                time.sleep(0.05 * (attempt + 1))
+                time.sleep(_MISSING_DIR_BACKOFF_S * (attempt + 1))
             except OSError as e:
                 if e.errno == errno.EMFILE:
                     raise OSError(
@@ -246,7 +258,7 @@ class XmlContainerStorage:
         except FileNotFoundError:
             pass
 
-        for attempt in range(8):
+        for attempt in range(SAVE_REPLACE_ATTEMPTS):
             written_signature = _stat_signature(TmpFilename)
             try:
                 os.replace(TmpFilename, XMLFilename)
@@ -255,14 +267,14 @@ class XmlContainerStorage:
                 last_open_error = e
                 ensure_directory(container_dir)
                 write_temp_file()
-                time.sleep(0.05 * (attempt + 1))
+                time.sleep(_MISSING_DIR_BACKOFF_S * (attempt + 1))
             except PermissionError as e:
                 # SMB/CIFS often holds a directory handle after a large folder move
                 # (WinError 32). Back off and retry the replace.
                 last_open_error = e
                 prettyoutput.Log(
-                    f"XML replace retry {attempt + 1}/8, file in use: {XMLFilename}")
-                time.sleep(min(8.0, 0.5 * (2 ** attempt)))
+                    f"XML replace retry {attempt + 1}/{SAVE_REPLACE_ATTEMPTS}, file in use: {XMLFilename}")
+                time.sleep(min(SAVE_IN_USE_BACKOFF_MAX_S, SAVE_IN_USE_BACKOFF_S * (2 ** attempt)))
             except OSError as e:
                 _remove_quietly(TmpFilename)
                 if e.errno == errno.EMFILE:

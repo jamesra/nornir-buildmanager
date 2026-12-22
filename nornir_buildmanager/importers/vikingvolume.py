@@ -38,6 +38,7 @@ from nornir_buildmanager.volumemanager import (
     XContainerElementWrapper,
     XElementWrapper,
 )
+from nornir_buildmanager.volumemanager import container_storage
 from nornir_buildmanager.volumemanager.filternode import BuildFilterImageName
 from nornir_imageregistration.files.mosaicfile import MosaicFile
 from nornir_imageregistration.files.stosfile import StosFile
@@ -48,7 +49,13 @@ logger = logging.getLogger(__name__)
 
 BLOCK_NAME = 'TEM'
 TEM_CHANNEL = 'TEM'
+#: Scale used when volume.vikingxml gives none: the recorded pixel size of the Gatan US4000 TEM camera (nm/px),
+#: the camera of the Marc lab volumes this adopter was written for (a9db3cb; see pixel_spacing_overrides.py).
 DEFAULT_SCALE_NM = 2.176
+#: After a folder move, the next VolumeData.xml save waits this long for SMB to release directory handles, and each
+#: folder move waits _DIR_MOVE_SETTLE_S. Retry policy from a9db3cb; no measurement recorded.
+_DIR_SETTLE_BEFORE_SAVE_S = 2.0
+_DIR_MOVE_SETTLE_S = 0.25
 VikingTemFilter = 'VikingTEM'
 LEVELED_FILTER = 'Leveled'
 LOCKED = True
@@ -437,10 +444,10 @@ def _save_xml(node: XContainerElementWrapper, *, recurse: bool) -> None:
     global _needs_dir_settle
     if _needs_dir_settle:
         prettyoutput.Log("Waiting for filesystem to settle after directory moves")
-        time.sleep(2.0)
+        time.sleep(_DIR_SETTLE_BEFORE_SAVE_S)
         _needs_dir_settle = False
     last_error: BaseException | None = None
-    for attempt in range(8):
+    for attempt in range(container_storage.SAVE_REPLACE_ATTEMPTS):
         try:
             if recurse:
                 node.Save()
@@ -449,8 +456,9 @@ def _save_xml(node: XContainerElementWrapper, *, recurse: bool) -> None:
             return
         except PermissionError as error:
             last_error = error
-            prettyoutput.Log(f"Save retry {attempt + 1}/8: {error}")
-            time.sleep(min(8.0, 0.5 * (2 ** attempt)))
+            prettyoutput.Log(f"Save retry {attempt + 1}/{container_storage.SAVE_REPLACE_ATTEMPTS}: {error}")
+            time.sleep(min(container_storage.SAVE_IN_USE_BACKOFF_MAX_S,
+                           container_storage.SAVE_IN_USE_BACKOFF_S * (2 ** attempt)))
     if last_error is not None:
         raise last_error
 
@@ -470,7 +478,7 @@ def _move(source: str, dest: str, dry_run: bool) -> None:
     if os.path.isdir(dest):
         global _needs_dir_settle
         _needs_dir_settle = True
-        time.sleep(0.25)
+        time.sleep(_DIR_MOVE_SETTLE_S)
 
 
 def _copy_if_needed(source: str, dest: str, dry_run: bool) -> None:

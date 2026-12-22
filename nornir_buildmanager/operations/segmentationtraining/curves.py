@@ -23,6 +23,7 @@ EPSILON_SQUARED = EPSILON * EPSILON
 # SqlGeometryAnnotationExtensions.ShapeSmoothingExtensions for closed rings.
 NUM_CLOSED_CURVE_INTERPOLATIONS = 10
 
+# Viking's CatmullRom.FitCurve values (see the module docstring): the export must reproduce Viking's outline.
 _CURVATURE_ANGLE_DEG = 10.0
 _CURVATURE_DISTANCE_THRESHOLD = 0.0625  # 0.25² in TryAddTPointsAboveThreshold
 _MAX_CURVE_RECURSION = 32

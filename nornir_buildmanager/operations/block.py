@@ -1172,7 +1172,7 @@ def StosBrute(Parameters: dict, mapping_node: MappingNode, block_node: BlockNode
               Logger: logging.Logger, **kwargs):
     """Create an initial rotation and translation alignment for a pair of unregistered images"""
 
-    Downsample = int(Parameters.get('Downsample', 32))
+    Downsample = int(Parameters.get('Downsample', STOS_BRUTE_DEFAULT_DOWNSAMPLE))
     OutputStosGroupName = kwargs.get('OutputGroup', 'Brute')
     OutputStosType = kwargs.get('Type', 'Brute')
     AngleSearchRange = kwargs.get('AngleSearchRange', None)
@@ -1258,6 +1258,11 @@ def StosBrute(Parameters: dict, mapping_node: MappingNode, block_node: BlockNode
 #: metadata; those pairs are recomputed on the next run because their .stos files are
 #: published (renamed from staging) only alongside the metadata update.
 STOS_BRUTE_SAVE_INTERVAL_SECONDS: float = 15.0
+
+#: Pyramid level StosBrute, StosBruteAll and StosBrutePair register at when the pipeline passes no -Downsample.
+#: PROVISIONAL: inherited default (a49124b); the pipelines pass -Downsample, so settle it by reading it from the
+#: pipeline argument instead of keeping a second default here.
+STOS_BRUTE_DEFAULT_DOWNSAMPLE: int = 32
 
 #: Pair jobs write here first; the main process renames it to the output .stos.
 _STOS_BRUTE_STAGING_SUFFIX: str = '.partial'
@@ -1353,7 +1358,7 @@ def StosBruteAll(Parameters: dict, stos_map_node: StosMapNode, block_node: Block
     # One entry per mapped section of the block: metadata, small.
     mappings = list(stos_map_node.Mappings)
 
-    Downsample = int(Parameters.get('Downsample', 32))
+    Downsample = int(Parameters.get('Downsample', STOS_BRUTE_DEFAULT_DOWNSAMPLE))
     OutputStosGroupName = kwargs.get('OutputGroup', 'Brute')
     (added, stos_group_node) = block_node.GetOrCreateStosGroup(OutputStosGroupName, downsample=Downsample)
     stos_group_node.CreateDirectories()
@@ -1394,7 +1399,7 @@ def StosBrutePair(Parameters: dict, block_node: BlockNode, ControlSection: int, 
         if block_node.GetSection(number) is None:
             raise NornirUserException(f"StosBrutePair: section {number} is not in block {block_node.Name}")
 
-    Downsample = int(Parameters.get('Downsample', 32))
+    Downsample = int(Parameters.get('Downsample', STOS_BRUTE_DEFAULT_DOWNSAMPLE))
     OutputStosGroupName = kwargs.get('OutputGroup', 'StosBrute')
     (added, stos_group_node) = block_node.GetOrCreateStosGroup(OutputStosGroupName, downsample=Downsample)
     stos_group_node.CreateDirectories()
@@ -3762,8 +3767,14 @@ def __RunPythonGridRefinementCmd(InputStosFullPath: str, OutputStosFullPath: str
         prettyoutput.LogErr(f'Failed to merge refine quality summary for {OutputStosFullPath}: {quality_err}')
 
 
+#: Pyramid level the grid refine stages register at when the pipeline passes no Downsample.
+#: PROVISIONAL: inherited default (a49124b); the pipelines pass it, so settle it by reading it from the pipeline
+#: argument instead of keeping a second default here.
+STOS_REFINE_DEFAULT_DOWNSAMPLE: int = 32
+
+
 def IrStosGridRefine(Parameters, mapping_node: MappingNode, InputGroupNode: StosGroupNode,
-                     Downsample: int = 32,
+                     Downsample: int = STOS_REFINE_DEFAULT_DOWNSAMPLE,
                      ControlFilterPattern: str | None = None, MappedFilterPattern: str | None = None,
                      OutputStosGroup=None,
                      Type=None):
@@ -3787,7 +3798,7 @@ def IrStosGridRefine(Parameters, mapping_node: MappingNode, InputGroupNode: Stos
                          )
 
 
-def StosGridRefine(Parameters, mapping_node: MappingNode, InputGroupNode, Downsample=32,
+def StosGridRefine(Parameters, mapping_node: MappingNode, InputGroupNode, Downsample=STOS_REFINE_DEFAULT_DOWNSAMPLE,
                    ControlFilterPattern=None, MappedFilterPattern=None, OutputStosGroup=None,
                    Type=None, MappedSections: None | list[int] | frozenset[int] = None, **kwargs) -> typing.Generator[
     XElementWrapper, None, None]:
@@ -4227,7 +4238,7 @@ def _prefetch_next_mapping_images(mapping_node: MappingNode, InputGroupNode: Sto
 
 
 def RefineInvoker(RefineFunc, mapping_node: MappingNode, InputGroupNode: StosGroupNode,
-                  UseMasks: bool, Downsample: int = 32,
+                  UseMasks: bool, Downsample: int = STOS_REFINE_DEFAULT_DOWNSAMPLE,
                   ControlFilterPattern: str | None = None, MappedFilterPattern: str | None = None,
                   OutputStosGroup: str | None = None, Type: str | None = None,
                   MappedSections: None | frozenset[int] = None,

@@ -1630,6 +1630,14 @@ def CrushCodeCutoffs(code_histogram: NDArray, cutoffs: tuple[float, float]) -> t
 #: The import's default -Min/-Max cumulative fractions, used when display metadata is computed outside an import.
 DEFAULT_CONTRAST_CUTOFFS = (0.0001, 0.9999)
 
+#: Bins of an import's raw-intensity histogram: 8-bit data, and data of at least HIGH_BPP_HISTOGRAM_MIN_BPP bits.
+#: Shared by the idoc and MRC importers (eefefd4: "MRC files handle contrast the same way as our modern idoc file
+#: importer"). PROVISIONAL: no recorded reason for 2048 bins or the 11-bit switch; settle by comparing the -Min/-Max
+#: cutoff codes from 2048 bins with an exact (one bin per code) histogram on a 14/16-bit section of RC2 and RC3.
+LOW_BPP_HISTOGRAM_BINS: int = 256
+HIGH_BPP_HISTOGRAM_BINS: int = 2048
+HIGH_BPP_HISTOGRAM_MIN_BPP: int = 11
+
 
 def CrushDisplayRange(code_histogram: NDArray, cutoffs: tuple[float, float]) -> tuple[float, float] | None:
     """Display window (min, max) in codes at the ``cutoffs`` fractions; max > min. None for an empty histogram."""
