@@ -129,6 +129,19 @@ def EstimateMaxTempImageArea() -> int:
 # The CuPy pool limit this process last set for tile assembly; a limit set by anything else is left alone.
 _assembly_pool_limit: int | None = None
 
+# Smallest CuPy pool limit a tile-assembly process gets. The share of free device memory can be tiny when other lanes
+# peak as a section starts (StosBrute's 0.5 GiB floor applied): then no strip fits and the section fell back to NumPy
+# at once with 0 tiles on the GPU. build2, RC3-v2 on 1.7.71: 6 of 8 fallbacks had a 0.5-0.8 GiB cap and failed
+# allocating 7-34 MB with the pool at its limit. A strip of 134 Mpx holds 1.6 GiB plus the decoded tiles it warps
+# (section 11, CuPy pool after the first strip); a 1.8 GiB cap ran 2,401 tiles before it ran out. At this floor a
+# genuinely full card fails the allocation and the strip retries after waiting (5 + 30 + 120 s) for memory to free.
+_ASSEMBLY_MIN_POOL_BYTES = 3 * 2 ** 30
+
+
+def _assembly_pool_limit_bytes(share_bytes: int) -> int:
+    """The CuPy pool limit for tile assembly: the share of free device memory, but not below the floor."""
+    return max(int(share_bytes), _ASSEMBLY_MIN_POOL_BYTES)
+
 
 def _cap_cupy_pool_for_assembly(Logger: logging.Logger) -> None:
     """Cap this process's CuPy pool at the device memory free now, before a section's level 001 is assembled.
@@ -152,10 +165,11 @@ def _cap_cupy_pool_for_assembly(Logger: logging.Logger) -> None:
     limit = gpu_worker_pool_limit(1)
     if limit is None:
         return
-    pool.set_limit(size=int(limit))
+    limit = _assembly_pool_limit_bytes(limit)
+    pool.set_limit(size=limit)
     _assembly_pool_limit = int(pool.get_limit())
-    Logger.info("CuPy pool for tile assembly capped at %.1f GiB (device memory free at the start of the section)",
-                limit / 2 ** 30)
+    Logger.info("CuPy pool for tile assembly capped at %.1f GiB (device memory free at the start of the section, "
+                "at least %.1f GiB)", limit / 2 ** 30, _ASSEMBLY_MIN_POOL_BYTES / 2 ** 30)
 
 
 T = TypeVar('T')
