@@ -20,6 +20,10 @@ import pytest
 from nornir_buildmanager.operations import stos_brute_pairs
 from PIL import Image
 
+# PROVISIONAL: hang guard for one brute-force future; settled by the longest observed run on the build host,
+# times a safety factor.
+FUTURE_TIMEOUT_S = 600  # seconds
+
 _REAL_IMAGE = '0017_TEM_Leveled_image__feabinary_Cel64_Mes8_sp4_Mes8.png'
 _REAL_MASK = '0017_TEM_Leveled_mask__feabinary_Cel64_Mes8_sp4_Mes8.png'
 _SIZE = 290
@@ -629,7 +633,7 @@ def test_gpu_workers_match_in_process_cupy(image_pair: dict[str, str], tmp_path:
     executor = stos_brute_pairs.GpuWorkerPairExecutor(2)
     try:
         futures = [executor.submit(_job(image_pair, tmp_path / f'w{i}.stos', name=f'w{i}')) for i in range(3)]
-        results = [f.result(timeout=600) for f in futures]
+        results = [f.result(timeout=FUTURE_TIMEOUT_S) for f in futures]
     finally:
         executor.shutdown()
 

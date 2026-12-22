@@ -15,6 +15,11 @@ from unittest import mock
 import pytest
 from nornir_buildmanager.operations import stos_brute_pairs
 
+# PROVISIONAL: hang guards. Each value only stops a deadlock from hanging the run. A measurement that settles it: the longest observed run of these tests on the
+# build host, times a safety factor.
+ALL_FUTURES_TIMEOUT_S = 30  # seconds; every future in a recovery scenario
+QUEUED_WORK_TIMEOUT_S = 10  # seconds; the queued-work scenarios
+
 
 def _job(name: str) -> stos_brute_pairs.StosBrutePairJob:
     return stos_brute_pairs.StosBrutePairJob(pair_name=name, output_stos_path=f'{name}.stos',
@@ -93,7 +98,7 @@ def _run(workers: _ScriptedWorkers, names: list[str], lanes: int = 2):
     with mock.patch.object(stos_brute_pairs, 'run_stos_brute_pair_on_gpu_worker', side_effect=workers.run):
         executor = stos_brute_pairs.GpuWorkerPairExecutor(lanes, pool_limit=2 ** 30, lane_factory=workers.lane)
         futures = {name: executor.submit(_job(name)) for name in names}
-        concurrent.futures.wait(futures.values(), timeout=30)
+        concurrent.futures.wait(futures.values(), timeout=ALL_FUTURES_TIMEOUT_S)
         executor.shutdown()
     return futures
 
@@ -243,7 +248,7 @@ def test_pairs_submitted_during_an_exclusive_run_wait_for_it() -> None:
         late = executor.submit(_job('late'))
         assert not late.done()
         release.set()
-        concurrent.futures.wait([big, late], timeout=10)
+        concurrent.futures.wait([big, late], timeout=QUEUED_WORK_TIMEOUT_S)
         executor.shutdown()
 
     assert big.exception() is None and late.exception() is None
@@ -277,7 +282,7 @@ def test_held_oversize_pairs_raise_max_in_flight_until_they_run() -> None:
         assert executor.max_in_flight == 2 * 2 + 1, 'the held pair frees its slot for another pair'
         assert workers.exclusive_runs == [], 'waits while a worker is busy'
         gate.set()
-        concurrent.futures.wait([slow, big], timeout=10)
+        concurrent.futures.wait([slow, big], timeout=QUEUED_WORK_TIMEOUT_S)
         executor.shutdown()
     assert workers.exclusive_runs == [('big', 0)]
 
