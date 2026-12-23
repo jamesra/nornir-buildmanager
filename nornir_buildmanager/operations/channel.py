@@ -36,14 +36,21 @@ def _run_python_blob(InputImagePath: str,
         return_diagnostics=True)
 
 
+# Blob filter defaults for direct callers: the same values as Pipelines.xml's -Radius/-Median/-Max defaults
+# (James, 2026-12-22, review q002323). Pipelines.xml is the source; keep these equal to it.
+BLOB_DEFAULT_RADIUS: int = 9
+BLOB_DEFAULT_MEDIAN: int = 7
+BLOB_DEFAULT_MAX: int = 3
+
+
 def CreateBlobFilter(Parameters: dict[str, Any], Logger: logging.Logger,
                      InputFilter: FilterNode,
                      OutputFilterName: str, ImageExtension: str | None = None,
                      **kwargs) -> XElementWrapper | None:
     """@FilterNode.  Create  a new filter which has been processed with blob"""
-    Radius = Parameters.get('r', '3')
-    Median = Parameters.get('median', '3')
-    Max = Parameters.get('max', '3')
+    Radius = Parameters.get('r', str(BLOB_DEFAULT_RADIUS))
+    Median = Parameters.get('median', str(BLOB_DEFAULT_MEDIAN))
+    Max = Parameters.get('max', str(BLOB_DEFAULT_MAX))
     if ImageExtension is None:
         ImageExtension = '.png'
 
