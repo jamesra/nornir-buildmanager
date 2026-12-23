@@ -186,6 +186,31 @@ def _cap_cupy_pool_for_assembly(Logger: logging.Logger) -> None:
 T = TypeVar('T')
 
 
+def missing_mosaic_tiles_message(mosaic_path: str, image_dir: str, filter_node: Any = None) -> str | None:
+    """Why an assemble that failed may have failed for want of tiles: the mosaic's tiles with no image in *image_dir*.
+
+    None when every tile the mosaic names is in the folder (or the mosaic cannot be read). Names the first ten missing
+    files and, when the import recorded them (``TilesDropped`` on the filter), the tiles it left out, so a section
+    imported short is found at its first assemble and not by reading a stack trace (RC3-v2 441 and 1321, 2026-12).
+    """
+    try:
+        mosaic_file = mosaicfile.MosaicFile.Load(mosaic_path)
+        named = sorted(mosaic_file.ImageToTransformString.keys())
+        present = frozenset(os.listdir(image_dir))
+    except (OSError, AttributeError, ValueError):
+        return None
+    missing = [name for name in named if name not in present]
+    if not missing:
+        return None
+    shown = ', '.join(missing[:10]) + (f', and {len(missing) - 10} more' if len(missing) > 10 else '')
+    from nornir_buildmanager.importers import shared as importers_shared  # not at the top: the importers load slowly
+    recorded = '' if filter_node is None else filter_node.attrib.get(importers_shared.TILES_DROPPED_ATTRIB, '')
+    reason = (f" The import left out {len(recorded.split(','))} tile(s) the idoc names ({recorded[:200]}); import the "
+              "section again once its raw tiles are readable." if recorded else
+              " Nothing records them as dropped by the import; check the tile folder.")
+    return (f"{len(missing)} of {len(named)} tiles in {mosaic_path} have no image in {image_dir}: {shown}.{reason}")
+
+
 @contextlib.contextmanager
 def _numpy_backend() -> Iterator[None]:
     """Run the block on the NumPy backend, then restore the backend that was active."""
@@ -1895,7 +1920,14 @@ def AssembleTransformScipy(Parameters, Logger, filter_node: FilterNode, transfor
                 _warn_if_mosaic_origin_is_negative(mosaicTileset, transform_node.FullPath, Logger)
             return mosaicTileset.AssembleImage(FixedRegion=RequestedBoundingBox, target_space_scale=1.0 / thisLevel)
 
-        (mosaicImage, maskImage) = _run_with_numpy_fallback(assemble, "Assembling " + transform_node.FullPath, Logger)
+        try:
+            (mosaicImage, maskImage) = _run_with_numpy_fallback(assemble, "Assembling " + transform_node.FullPath,
+                                                                Logger)
+        except Exception as e:
+            missing_message = missing_mosaic_tiles_message(transform_node.FullPath, ImageDir, filter_node)
+            if missing_message is None:
+                raise
+            raise NornirUserException(f"{filter_node.FullPath}: {missing_message}") from e
 
         if mosaicImage is None or maskImage is None:
             Logger.error("No output produced assembling " + transform_node.FullPath)
@@ -2917,8 +2949,14 @@ def AssembleTilesetNumpy(Parameters: dict, filter_node: FilterNode, pyramid_node
                     _submit_tile_save(
                         output_tile_fullpath, temp_output_tile_fullpath, tile_image)
                     written_positions.add((iCol, iRow))
-            except BaseException:
+            except BaseException as e:
                 two_stage_pipeline.abort()
+                missing_message = (missing_mosaic_tiles_message(InputTransformNode.FullPath, InputLevelNode.FullPath,
+                                                                filter_node)
+                                   if isinstance(e, Exception) else None)
+                if missing_message is not None:
+                    raise NornirUserException(f"Section {section_node.Number if section_node is not None else '?'}: "
+                                              f"{missing_message}") from e
                 raise
 
             t_drain = time.perf_counter()

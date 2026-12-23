@@ -218,6 +218,7 @@ def Import(VolumeElement: VolumeNode,
         report_iterate(section_track_id, 0, total_sections, section_label, depth=0)
 
     sections_without_tiles: list[str] = []
+    short_imports: dict[str, str] = {}
     for (section_meta_data, idocFileList) in find_sections(extension, found_section_candidates):
         DataFound = True
         # Renamed once per folder, before any idoc in it is read, so the whole section imports from the new path.
@@ -241,7 +242,8 @@ def Import(VolumeElement: VolumeNode,
                                                         CameraBpp=CameraBpp,
                                                         ContrastMap=ContrastMap,
                                                         NoCrush=NoCrush,
-                                                        CrushK=CrushK)
+                                                        CrushK=CrushK,
+                                                        short_imports=short_imports)
             except NoTilesToImportError as e:
                 # The other sections still import; the run fails at the end (below).
                 prettyoutput.LogErr(str(e))
@@ -260,6 +262,10 @@ def Import(VolumeElement: VolumeNode,
         raise ValueError("No data found in ImportPath %s" % ImportPath)
 
     nornir_pools.ReleaseStagePools()
+
+    if short_imports:
+        prettyoutput.LogErr(f"{len(short_imports)} idoc(s) imported short, with tiles the idoc names left out "
+                            "(the names are recorded on the Raw filter as TilesDropped):\n  " + '\n  '.join(short_imports.values()))
 
     if sections_without_tiles:
         raise NornirUserException(
@@ -318,7 +324,8 @@ class SerialEMIDocImport:
                  CameraBpp: int | None = None,
                  debug: bool | None = None,
                  NoCrush: bool = False,
-                 CrushK: float | None = None) -> Generator[XElementWrapper, None, None]:
+                 CrushK: float | None = None,
+                 short_imports: dict[str, str] | None = None) -> Generator[XElementWrapper, None, None]:
         """
         Convert an idoc to a .mosaic and populate volume meta-data.
 
@@ -342,6 +349,8 @@ class SerialEMIDocImport:
             Levelling uses ``AutoLevel(cutoffs[0], 1.0 - cutoffs[1])``, so (0.0, 1.0)
             trims nothing.
         :raises ValueError: if the cutoffs are not 0-1 fractions.
+        :param short_imports: When given, this idoc's line (by idoc path) is set if tiles it names were left out;
+            ``Import`` prints them together at the end. A dict so a repeat pass (undecodable tiles) replaces the line.
         :raises NoTilesToImportError: none of the tiles the idoc names are readable images on disk.
         """
         section_source_dir = os.path.dirname(idocFileFullPath)
@@ -352,7 +361,8 @@ class SerialEMIDocImport:
                 yield from cls._ToMosaicAttempt(VolumeObj, idocFileFullPath, ContrastCutoffs,
                                                 OutputImageExt=OutputImageExt, TargetBpp=TargetBpp, FlipList=FlipList,
                                                 ContrastMap=ContrastMap, CameraBpp=CameraBpp, debug=debug,
-                                                NoCrush=NoCrush, CrushK=CrushK, undecodable=found)
+                                                NoCrush=NoCrush, CrushK=CrushK, undecodable=found,
+                                                short_imports=short_imports)
                 return
             except shared.UndecodableTilesError as e:
                 new = {os.path.basename(p): error for p, error in e.errors.items()
@@ -374,7 +384,8 @@ class SerialEMIDocImport:
                          debug: bool | None = None,
                          NoCrush: bool = False,
                          CrushK: float | None = None,
-                         undecodable: Collection[str] = ()) -> Generator[XElementWrapper, None, None]:
+                         undecodable: Collection[str] = (),
+                         short_imports: dict[str, str] | None = None) -> Generator[XElementWrapper, None, None]:
         """One pass of ``ToMosaic``; raises ``UndecodableTilesError`` before writing a tile if a tile does not decode.
 
         ``undecodable`` names tiles found so in this run, dropped with those in the section's record.
@@ -495,6 +506,11 @@ class SerialEMIDocImport:
                 f"None of the {named_tiles} tiles named by {idocFilePath} are readable images in "
                 f"{section_source_dir}, so the section imports no tiles. Do the file name extensions match?")
 
+        dropped_tiles = list(getattr(IDocData, 'dropped_tile_names', []))
+        if dropped_tiles and short_imports is not None:
+            short_imports[idocFileFullPath] = (f"section {SectionNumber}: {len(IDocData.tiles)} of {named_tiles} tiles imported, "
+                                 f"{len(dropped_tiles)} left out ({', '.join(sorted(dropped_tiles)[:10])}"
+                                 f"{', ...' if len(dropped_tiles) > 10 else ''}) from {idocFileFullPath}")
         source_tile_list = [os.path.join(section_source_dir, t.Image) for t in IDocData.tiles]
         cache_inputs = source_tile_list + [idocFileFullPath]
         # The key that ties this section's caches to this capture, from the stats RemoveMissingTiles just made.
@@ -598,6 +614,8 @@ class SerialEMIDocImport:
 
         # A legacy (uncrushed) filter created by this import is gain-first too; one that already exists keeps its kind.
         legacy_gain_first = crush_params is None and (added_filter or shared.IsLegacyGainFirstFilter(filterObj))
+        if shared.RecordDroppedTiles(filterObj, named_tiles, len(IDocData.tiles), dropped_tiles):
+            yield filterObj
 
         SupertileName = 'Stage'
         SupertileTransform = SupertileName + '.mosaic'
@@ -1391,6 +1409,9 @@ class IDoc:
         missing = [tile.Image for (tile, state, _) in results if state == _TILE_MISSING]
         unreadable = [tile.Image for (tile, state, _) in results if state == _TILE_UNREADABLE]
         self.tiles = [tile for (tile, state, _) in results if state == _TILE_OK]
+        #: Names of the tiles the idoc lists that were left out (absent or unreadable), and how many it listed.
+        self.dropped_tile_names = missing + unreadable
+        self.named_tile_count = len(results)
         #: The stat of each tile kept, by full path, for the import cache key (``cache_key.cache_inputs_state``).
         self.tile_stats = {os.path.join(path, tile.Image): stat for (tile, state, stat) in results
                            if state == _TILE_OK and stat is not None}

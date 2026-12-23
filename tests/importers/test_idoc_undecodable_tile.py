@@ -203,3 +203,25 @@ class TestTheRecord(_ImportFixture):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestAShortImportIsRecorded(_ImportFixture):
+    """A tile the idoc names but the folder lacks is recorded on the filter and reported for the whole import."""
+
+    def test_the_dropped_tile_is_on_the_filter_and_in_the_short_imports(self) -> None:
+        os.remove(os.path.join(self.section_dir, f'{BAD:03d}.tif'))
+        short: dict[str, str] = {}
+        volume, errors = self.run_import(short_imports=short)
+        filter_node = volume.find('Block').GetSection(19).GetChannel('TEM').GetFilter('Quantized')
+        self.assertEqual(f'{BAD:03d}.tif', filter_node.attrib[shared.TILES_DROPPED_ATTRIB])
+        self.assertEqual(str(GRID * GRID), filter_node.attrib[shared.TILES_NAMED_ATTRIB])
+        self.assertEqual(str(GRID * GRID - 1), filter_node.attrib[shared.TILES_IMPORTED_ATTRIB])
+        self.assertEqual(1, len(short))
+        self.assertIn(f'{BAD:03d}.tif', next(iter(short.values())))
+
+    def test_a_complete_import_records_nothing(self) -> None:
+        short: dict[str, str] = {}
+        volume, errors = self.run_import(short_imports=short)
+        filter_node = volume.find('Block').GetSection(19).GetChannel('TEM').GetFilter('Quantized')
+        self.assertNotIn(shared.TILES_DROPPED_ATTRIB, filter_node.attrib)
+        self.assertEqual({}, short)

@@ -1135,6 +1135,32 @@ def SetFilterCrushAttributes(filter_node: XElementWrapper, params: CrushParams, 
             setattr(filter_node, IMPORT_GAINS_CHECKSUM_ATTRIB, gains_checksum)
 
 
+#: Filter attributes recording what an import left out of the tiles the idoc names (set by ``RecordDroppedTiles``).
+TILES_NAMED_ATTRIB = 'TilesNamedByIdoc'
+TILES_IMPORTED_ATTRIB = 'TilesImported'
+TILES_DROPPED_ATTRIB = 'TilesDropped'
+
+
+def RecordDroppedTiles(filter_node: XElementWrapper, named: int, imported: int, dropped: Sequence[str]) -> bool:
+    """Record on *filter_node* how many tiles the idoc names, how many were imported and the names of those dropped.
+
+    A section imported short used to leave no trace outside that run's log (RC2-v2 nine sections, RC3-v2 two,
+    unnoticed for weeks). The attributes are removed when nothing was dropped. True if the record changed.
+    """
+    wanted = ({TILES_NAMED_ATTRIB: str(named), TILES_IMPORTED_ATTRIB: str(imported),
+               TILES_DROPPED_ATTRIB: ','.join(sorted(dropped))} if dropped else {})
+    changed = False
+    for key in (TILES_NAMED_ATTRIB, TILES_IMPORTED_ATTRIB, TILES_DROPPED_ATTRIB):
+        if key in wanted:
+            if filter_node.attrib.get(key) != wanted[key]:
+                setattr(filter_node, key, wanted[key])  # the wrapper marks the node changed
+                changed = True
+        elif key in filter_node.attrib:
+            del filter_node.attrib[key]
+            changed = True
+    return changed
+
+
 def IsGainFirstFilter(filter_node: XElementWrapper | None) -> bool:
     """True when the filter's crushed tiles were gain-corrected before they were quantized."""
     return filter_node is not None and filter_node.attrib.get(noise_crush.GAIN_FIRST_ATTRIB) == '1'
